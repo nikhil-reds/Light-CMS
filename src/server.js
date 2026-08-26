@@ -1,7 +1,7 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
-import { controller, controllerTargets, zones } from "./config.js";
-import { rgbChannelFrame, solidColorFrame } from "./artnet.js";
+import { controller, controllerTargets, geometryOf, saveZoneOverrides, updateZone, universesOf, zones } from "./config.js";
+import { buildUniverseFrames, channelBlockFrame, solidColorFrames } from "./artnet.js";
 import { ArtNetStream } from "./stream.js";
 import { loadState, saveState } from "./state.js";
 
@@ -13,6 +13,25 @@ const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, mil
 // ZQ817SA from reverting to the built-in red its front panel selects.
 const stream = new ArtNetStream(controllerTargets);
 const state = loadState();
+
+// A running diagnostic must not fight the next command. Each new action takes
+// the next token; the timed tests abandon their remaining steps once a newer
+// one exists.
+let generation = 0;
+const nextGeneration = () => (generation += 1);
+
+const BLACK = { r: 0, g: 0, b: 0 };
+const WHITE = { r: 255, g: 255, b: 255 };
+// Six distinct hues: the controller allows at most six universes per port, so
+// one colour per universe is always enough to tell them apart by eye.
+const UNIVERSE_COLORS = [
+  { name: "red", r: 255, g: 0, b: 0 },
+  { name: "green", r: 0, g: 255, b: 0 },
+  { name: "blue", r: 0, g: 0, b: 255 },
+  { name: "yellow", r: 255, g: 200, b: 0 },
+  { name: "cyan", r: 0, g: 255, b: 255 },
+  { name: "magenta", r: 255, g: 0, b: 255 },
+];
 
 function respond(response, status, body, type = "application/json") {
   response.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store" });
@@ -46,9 +65,27 @@ function getZone(zoneId) {
   return zone;
 }
 
-const wireUniverseOf = (zone) => zone.universe + zone.wireUniverseOffset;
+/** Everything a caller needs to relate what it asked for to what went on the wire. */
+function zoneReport(zoneId) {
+  const geometry = geometryOf(getZone(zoneId));
+  return {
+    zone: zoneId,
+    universes: universesOf(getZone(zoneId)),
+    pixelCount: geometry.pixelCount,
+    refreshHz: stream.refreshHz,
+  };
+}
 
-/** Put a zone's colour on air and hold it there until it is changed again. */
+/** Put a zone's frames on air across every universe it occupies, and hold them. */
+async function paint(zoneId, colorAt, brightness = 100) {
+  const zone = getZone(zoneId);
+  const geometry = geometryOf(zone);
+  const frames = buildUniverseFrames(geometry, colorAt, brightness);
+  await stream.replace(zoneId, frames, geometry.physicalPort);
+  return geometry;
+}
+
+/** Apply and remember a solid colour for the whole zone. */
 async function writeZone(zoneId, settings, { remember = true } = {}) {
   const zone = getZone(zoneId);
   const rgb = {
@@ -57,40 +94,13 @@ async function writeZone(zoneId, settings, { remember = true } = {}) {
     b: number(settings.b, "b", 0, 255),
   };
   const brightness = number(settings.brightness, "brightness", 0, 100);
-  const wireUniverse = wireUniverseOf(zone);
-  await stream.set({
-    universe: wireUniverse,
-    physical: zone.physicalPort,
-    data: solidColorFrame(zone, rgb, brightness),
-    label: zoneId,
-  });
+  const geometry = geometryOf(zone);
+  await stream.replace(zoneId, solidColorFrames(geometry, rgb, brightness), geometry.physicalPort);
   if (remember) {
     state[zoneId] = { ...rgb, brightness };
     saveState(state);
   }
-  return { zone: zoneId, displayUniverse: zone.universe, wireUniverse, rgb, brightness, holding: true, refreshHz: stream.refreshHz };
-}
-
-async function runRgbDiagnostic(zoneId, createFrame, wireUniverse) {
-  const zone = getZone(zoneId);
-  for (const rgb of [{ r: 255, g: 0, b: 0 }, { r: 0, g: 255, b: 0 }, { r: 0, g: 0, b: 255 }]) {
-    await stream.set({ universe: wireUniverse, physical: zone.physicalPort, data: createFrame(zone, rgb), label: `${zoneId}:test` });
-    await sleep(1500);
-  }
-  // A test must not leave a stray universe streaming next to the live one.
-  stream.clear({ universe: wireUniverse, physical: zone.physicalPort });
-  await restoreZone(zoneId);
-  return { zone: zoneId, displayUniverse: zone.universe, wireUniverse };
-}
-
-async function runChannelTest(zoneId, zeroBased) {
-  const zone = getZone(zoneId);
-  const wireUniverse = zone.universe + (zeroBased ? -1 : zone.wireUniverseOffset);
-  return runRgbDiagnostic(zoneId, (profile, rgb) => rgbChannelFrame(profile, rgb, 100), wireUniverse);
-}
-
-async function runPixelTest(zoneId) {
-  return runRgbDiagnostic(zoneId, (profile, rgb) => solidColorFrame(profile, rgb, 100), wireUniverseOf(getZone(zoneId)));
+  return { ...zoneReport(zoneId), rgb, brightness, holding: true };
 }
 
 /** Re-apply a zone's remembered colour, defaulting to blackout. */
@@ -99,6 +109,116 @@ async function restoreZone(zoneId) {
   return writeZone(zoneId, saved, { remember: false });
 }
 
+/**
+ * Universe map — one hue per universe, held on air so the strip can be walked
+ * and read. The band order and the position of the first band reveal which
+ * physical section each wire universe drives.
+ */
+async function runUniverseMap(zoneId) {
+  nextGeneration();
+  const zone = getZone(zoneId);
+  const { pixelsPerUniverse } = geometryOf(zone);
+  await paint(zoneId, (_run, wireIndex) => UNIVERSE_COLORS[Math.floor(wireIndex / pixelsPerUniverse) % UNIVERSE_COLORS.length]);
+  const legend = universesOf(zone).map((universe, index) => ({
+    universe,
+    color: UNIVERSE_COLORS[index % UNIVERSE_COLORS.length].name,
+    pixels: `${index * pixelsPerUniverse + 1}–${Math.min((index + 1) * pixelsPerUniverse, geometryOf(zone).pixelCount)}`,
+  }));
+  return { ...zoneReport(zoneId), held: true, legend };
+}
+
+/**
+ * Boundary probe — three red pixels before every universe seam and three green
+ * after it, plus a blue marker on the first three pixels. If red and green meet
+ * with no gap the controller packs pixels the same way this bridge does.
+ */
+async function runBoundaryProbe(zoneId) {
+  nextGeneration();
+  const zone = getZone(zoneId);
+  const { pixelsPerUniverse, universeCount } = geometryOf(zone);
+  const seams = Array.from({ length: universeCount - 1 }, (_, index) => (index + 1) * pixelsPerUniverse);
+  await paint(zoneId, (_run, wireIndex) => {
+    if (wireIndex < 3) return { r: 0, g: 0, b: 255 };
+    for (const seam of seams) {
+      if (wireIndex >= seam - 3 && wireIndex < seam) return { r: 255, g: 0, b: 0 };
+      if (wireIndex >= seam && wireIndex < seam + 3) return { r: 0, g: 255, b: 0 };
+    }
+    return BLACK;
+  });
+  return { ...zoneReport(zoneId), held: true, seams, marker: "pixels 1–3 blue, red before each seam, green after" };
+}
+
+/**
+ * Pixel walk — a short white block marching along the run. Where it appears,
+ * which way it travels and where it stops give the real pixel count, the
+ * position of the data feed, and whether the run is reversed.
+ */
+async function runPixelWalk(zoneId, options = {}) {
+  const token = nextGeneration();
+  const zone = getZone(zoneId);
+  const { pixelCount } = geometryOf(zone);
+  const size = number(options.size ?? 10, "size", 1, pixelCount);
+  const stepMs = number(options.stepMs ?? 600, "stepMs", 50, 5000);
+  const from = number(options.from ?? 0, "from", 0, pixelCount - 1);
+  const to = number(options.to ?? pixelCount, "to", from + 1, pixelCount);
+  const step = number(options.step ?? size, "step", 1, pixelCount);
+  const positions = [];
+  for (let start = from; start < to; start += step) positions.push(start);
+
+  for (const start of positions) {
+    if (token !== generation) return { ...zoneReport(zoneId), cancelled: true, steps: positions.length };
+    await paint(zoneId, (runIndex) => (runIndex >= start && runIndex < start + size ? WHITE : BLACK));
+    await sleep(stepMs);
+  }
+  if (token === generation) await restoreZone(zoneId);
+  return { ...zoneReport(zoneId), steps: positions.length, size, from, to, step, stepMs };
+}
+
+/**
+ * Channel sweep — raw DMX addresses in blocks, ignoring the pixel model. Which
+ * blocks light up shows the addresses the ICs were actually written with, so an
+ * address interval that is not the assumed three shows up as gaps.
+ */
+async function runChannelSweep(zoneId, options = {}) {
+  const token = nextGeneration();
+  const zone = getZone(zoneId);
+  const geometry = geometryOf(zone);
+  const block = number(options.block ?? 30, "block", 1, 512);
+  const stepMs = number(options.stepMs ?? 900, "stepMs", 50, 5000);
+  const universe = number(options.universe ?? geometry.startUniverse, "universe", 0, 0x7fff);
+  const blocks = [];
+  for (let start = 1; start <= 512 - block + 1; start += block) blocks.push(start);
+
+  for (const start of blocks) {
+    if (token !== generation) return { ...zoneReport(zoneId), cancelled: true, universe, steps: blocks.length };
+    await stream.replace(zoneId, [{ universe, data: channelBlockFrame(start, block) }], geometry.physicalPort);
+    await sleep(stepMs);
+  }
+  if (token === generation) await restoreZone(zoneId);
+  return { ...zoneReport(zoneId), universe, block, stepMs, steps: blocks.length };
+}
+
+/** Change the zone's mapping live, then re-render whatever colour is held. */
+async function configureZone(zoneId, patch) {
+  nextGeneration();
+  const { applied, geometry } = updateZone(zoneId, patch);
+  // Retire the old universes before painting the new ones.
+  stream.clear({ label: zoneId });
+  await restoreZone(zoneId);
+  const saved = patch.save ? saveZoneOverrides(zoneId) : null;
+  return { ...zoneReport(zoneId), applied, geometry, saved: Boolean(saved) };
+}
+
+const ACTIONS = {
+  color: (zoneId, body) => writeZone(zoneId, body),
+  off: (zoneId) => writeZone(zoneId, { r: 0, g: 0, b: 0, brightness: 0 }),
+  "universe-map": (zoneId) => runUniverseMap(zoneId),
+  "boundary-probe": (zoneId) => runBoundaryProbe(zoneId),
+  "pixel-walk": (zoneId, body) => runPixelWalk(zoneId, body),
+  "channel-sweep": (zoneId, body) => runChannelSweep(zoneId, body),
+  config: (zoneId, body) => configureZone(zoneId, body),
+};
+
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, `http://${request.headers.host}`);
@@ -106,25 +226,20 @@ const server = http.createServer(async (request, response) => {
     if (request.method === "GET" && url.pathname === "/api/zones") {
       return respond(response, 200, {
         controller: controller.host,
-        zones,
+        zones: Object.fromEntries(Object.entries(zones).map(([id, zone]) => [id, { ...zone, geometry: geometryOf(zone) }])),
         refreshHz: stream.refreshHz,
         holding: stream.holding,
         current: state,
       });
     }
-    const match = url.pathname.match(/^\/api\/zones\/([a-z0-9_-]+)\/(color|off|pixel-test|channel-test|zero-based-channel-test)$/i);
+    const match = url.pathname.match(/^\/api\/zones\/([a-z0-9_-]+)\/([a-z-]+)$/i);
     if (request.method === "POST" && match) {
       const [, zoneId, action] = match;
-      const result = action === "off"
-        ? await writeZone(zoneId, { r: 0, g: 0, b: 0, brightness: 0 })
-        : action === "pixel-test"
-          ? await runPixelTest(zoneId)
-          : action === "channel-test"
-            ? await runChannelTest(zoneId, false)
-            : action === "zero-based-channel-test"
-              ? await runChannelTest(zoneId, true)
-          : await writeZone(zoneId, await readJson(request));
-      return respond(response, 200, { ok: true, controller: controller.host, ...result });
+      const run = ACTIONS[action];
+      if (!run) return respond(response, 404, { ok: false, error: `Unknown action "${action}".` });
+      getZone(zoneId);
+      const result = await run(zoneId, await readJson(request));
+      return respond(response, 200, { ok: true, controller: controller.host, action, ...result });
     }
     return respond(response, 404, { error: "Not found." });
   } catch (error) {
@@ -135,13 +250,18 @@ const server = http.createServer(async (request, response) => {
 server.listen(PORT, async () => {
   console.log(`LED controller running at http://localhost:${PORT}`);
   console.log(`Holding Art-Net output at ${stream.refreshHz} Hz so the controller never falls back to its built-in program.`);
-  for (const zoneId of Object.keys(state)) {
-    if (!zones[zoneId]) continue;
+  for (const [zoneId, zone] of Object.entries(zones)) {
+    const geometry = geometryOf(zone);
+    console.log(
+      `${zoneId}: ${geometry.pixelCount} pixels × ${geometry.channelsPerPixel} ch on port ${geometry.physicalPort}` +
+        ` → universes ${universesOf(zone).join(", ")}`
+    );
+    if (!state[zoneId]) continue;
     try {
       const restored = await restoreZone(zoneId);
-      console.log(`Restored ${zoneId}: rgb(${restored.rgb.r}, ${restored.rgb.g}, ${restored.rgb.b}) at ${restored.brightness}%.`);
+      console.log(`  restored rgb(${restored.rgb.r}, ${restored.rgb.g}, ${restored.rgb.b}) at ${restored.brightness}%.`);
     } catch (error) {
-      console.warn(`Could not restore ${zoneId}: ${error.message}`);
+      console.warn(`  could not restore: ${error.message}`);
     }
   }
 });

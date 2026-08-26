@@ -1,5 +1,5 @@
-import { controller, controllerTargets, zones } from "./config.js";
-import { closeArtNet, rgbChannelFrame, sendRepeatedArtDmx, solidColorFrame } from "./artnet.js";
+import { controller, controllerTargets, geometryOf, zones } from "./config.js";
+import { closeArtNet, rgbChannelFrame, sendRepeatedArtDmx, solidColorFrames } from "./artnet.js";
 
 const zone = zones.entrance;
 const targets = controllerTargets();
@@ -35,7 +35,8 @@ async function runPhase({ label, universe, physical, createFrame }) {
 }
 
 const channelFrame = (rgb) => rgbChannelFrame(zone, rgb, 100);
-const pixelFrame = (rgb) => solidColorFrame(zone, rgb, 100);
+// Only the zone's first universe is probed here; `npm start` drives all of them.
+const pixelFrame = (rgb) => solidColorFrames(geometryOf(zone), rgb, 100)[0].data;
 
 try {
   console.log(`ZQ817SA hardware diagnostic → ${controller.host}:6454`);

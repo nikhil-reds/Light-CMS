@@ -39,18 +39,50 @@ export class ArtNetStream {
    */
   async set({ universe, physical = 0, data, label }) {
     this.#frames.set(`${universe}:${physical}`, { universe, physical, data, label });
-    this.#start();
+    await this.#flush();
+  }
+
+  /**
+   * Swap in the complete set of frames belonging to one label — a zone spans
+   * several universes, and shrinking its pixel count must retire the universes
+   * it no longer covers instead of leaving them streaming stale colour.
+   */
+  async replace(label, frames, physical = 0) {
+    const wanted = new Set();
+    for (const { universe, data } of frames) {
+      const key = `${universe}:${physical}`;
+      wanted.add(key);
+      this.#frames.set(key, { universe, physical, data, label });
+    }
+    for (const [key, frame] of this.#frames) {
+      if (frame.label === label && !wanted.has(key)) this.#frames.delete(key);
+    }
+    await this.#flush();
+  }
+
+  /** Stop refreshing one universe/port, everything held for a label, or all of it. */
+  clear({ universe, physical = 0, label } = {}) {
+    if (label !== undefined) {
+      for (const [key, frame] of this.#frames) if (frame.label === label) this.#frames.delete(key);
+    } else if (universe === undefined) {
+      this.#frames.clear();
+    } else {
+      this.#frames.delete(`${universe}:${physical}`);
+    }
+    if (this.#frames.size === 0) this.stop();
+  }
+
+  /**
+   * Put the current frames on air now. Resolves once they have gone out at
+   * least once, so an HTTP caller only sees success after the controller has
+   * actually been addressed.
+   */
+  async #flush() {
+    if (this.#frames.size > 0) this.#start();
     // Wait out any refresh already in flight so this really transmits.
     if (this.#inFlight) await this.#inFlight.catch(() => {});
     await this.#send();
     if (this.lastError) throw this.lastError;
-  }
-
-  /** Stop refreshing one universe/port, or everything when no key is given. */
-  clear({ universe, physical = 0 } = {}) {
-    if (universe === undefined) this.#frames.clear();
-    else this.#frames.delete(`${universe}:${physical}`);
-    if (this.#frames.size === 0) this.stop();
   }
 
   stop() {

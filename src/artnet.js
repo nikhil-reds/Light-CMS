@@ -106,23 +106,65 @@ export async function sendRepeatedArtDmx({ hosts, universe, data, physical = 0, 
     if (index < repeats - 1) await new Promise((resolve) => setTimeout(resolve, interval));
   }
 }
+const BLACK = { r: 0, g: 0, b: 0, w: 0 };
+const clampByte = (value) => Math.min(255, Math.max(0, Math.round(value || 0)));
 
-export function solidColorFrame({ pixelCount, colorOrder }, rgb, brightness) {
+/**
+ * Paint a zone across every universe it occupies.
+ *
+ * `colorAt(pixelIndex, wireIndex)` is asked for each pixel in run order — index
+ * 0 is the first pixel of the physical run — and returns `{r,g,b,w}`. Diagnostics
+ * that care about the wire layout rather than the run use the second argument,
+ * which ignores `reverse`. One DMX universe
+ * holds `pixelsPerUniverse` pixels, so a 600-pixel run produces four frames.
+ * Sending only the first frame is what left most of the strip dark.
+ *
+ * @returns {{universe: number, data: Buffer}[]} one full 512-byte frame per universe
+ */
+export function buildUniverseFrames(geometry, colorAt, brightness = 100) {
+  const { pixelCount, channelsPerPixel, pixelsPerUniverse, colorOrder, startUniverse, universeCount, reverse } = geometry;
   const scale = brightness / 100;
-  const channels = {
-    R: Math.round(rgb.r * scale),
-    G: Math.round(rgb.g * scale),
-    B: Math.round(rgb.b * scale),
-    W: 0,
-  };
-  const valuesPerPixel = [...colorOrder].map((channel) => channels[channel]);
-  // Always send the complete DMX universe. Although Art-Net permits a shorter
-  // payload, the ZQ817SA and other low-cost pixel controllers can ignore it.
-  const frame = Buffer.alloc(512);
-  for (let offset = 0; offset < frame.length; offset += valuesPerPixel.length) {
-    if (offset + valuesPerPixel.length > frame.length || offset / valuesPerPixel.length >= pixelCount) break;
-    frame.set(valuesPerPixel, offset);
+  const frames = [];
+  for (let index = 0; index < universeCount; index += 1) {
+    // Always send the complete DMX universe. Although Art-Net permits a shorter
+    // payload, the ZQ817SA and other low-cost pixel controllers can ignore it.
+    const data = Buffer.alloc(512);
+    const first = index * pixelsPerUniverse;
+    const count = Math.min(pixelsPerUniverse, pixelCount - first);
+    for (let slot = 0; slot < count; slot += 1) {
+      const wireIndex = first + slot;
+      // The wire is addressed from the controller's first pixel; `reverse` maps
+      // that back to the run's own numbering when the data enters the far end.
+      const color = colorAt(reverse ? pixelCount - 1 - wireIndex : wireIndex, wireIndex) ?? BLACK;
+      const offset = slot * channelsPerPixel;
+      for (let channel = 0; channel < channelsPerPixel; channel += 1) {
+        const component = colorOrder[channel].toLowerCase();
+        data[offset + channel] = clampByte(color[component] * scale);
+      }
+    }
+    frames.push({ universe: startUniverse + index, data });
   }
+  return frames;
+}
+
+/** Every universe of the zone painted one colour. */
+export function solidColorFrames(geometry, rgb, brightness) {
+  const color = { w: 0, ...rgb };
+  return buildUniverseFrames(geometry, () => color, brightness);
+}
+
+/**
+ * Raw DMX channels, bypassing the pixel model entirely: light `length` channels
+ * from `startChannel` (1-based DMX address) so the responding addresses can be
+ * found even when the pixel geometry is still unknown.
+ */
+export function channelBlockFrame(startChannel, length, value = 255) {
+  const start = Math.round(startChannel) - 1;
+  if (!Number.isInteger(start) || start < 0 || start >= 512) {
+    throw new Error("startChannel must be a DMX address from 1 to 512.");
+  }
+  const frame = Buffer.alloc(512);
+  frame.fill(clampByte(value), start, Math.min(512, start + Math.max(1, Math.round(length))));
   return frame;
 }
 

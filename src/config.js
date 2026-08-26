@@ -1,13 +1,16 @@
 import os from "node:os";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-// Local, machine-specific network settings. Kept out of git because the
-// controller's address depends on which LAN it is plugged into.
-const LOCAL_FILE = new URL("../controller.local.json", import.meta.url);
+// Local, machine-specific settings. Kept out of git because the controller's
+// address depends on which LAN it is plugged into, and the strip's mapping
+// depends on how this particular install is wired.
+const LOCAL_FILE = fileURLToPath(new URL("../controller.local.json", import.meta.url));
 
 function readLocalFile() {
   try {
-    return JSON.parse(readFileSync(LOCAL_FILE, "utf8"));
+    const parsed = JSON.parse(readFileSync(LOCAL_FILE, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
   } catch {
     return {};
   }
@@ -39,7 +42,8 @@ const local = readLocalFile();
 const host = pick(process.env.CONTROLLER_HOST, local.host);
 
 // Confirmed ZQ817SA network profile. The controller itself must remain set to
-// UCS5603 + Output By 485 + Art-Net start universe 1 + 1 universe per port.
+// UCS5603 + Output By 485, with an Art-Net start universe and universes-per-port
+// that match the zone geometry below.
 export const controller = {
   // Must be the controller's full IPv4 address, not just its final octet. Verify
   // it with `npm run discover`, which only reports hosts that answer ArtPoll.
@@ -62,25 +66,147 @@ export function controllerTargets() {
   return [controller.host, controller.broadcast];
 }
 
-// Universe values are zero-based Art-Net universe addresses.
-// A single RGB universe can hold at most 170 pixels (510 DMX channels).
-export const zones = {
+// One Art-Net universe carries 512 DMX channels, and the ZQ817SA accepts up to
+// six universes per output port (manual section 4.10.3), so a single port tops
+// out at 1020 RGB pixels.
+export const CHANNELS_PER_UNIVERSE = 512;
+export const MAX_UNIVERSES_PER_PORT = 6;
+
+/**
+ * Fixture description per output port. A 10 m run at 60 LED/m is 600 pixels =
+ * 1800 channels, which needs four universes; sending only one is why most of
+ * the strip stayed dark. Every value here can be overridden per machine from
+ * controller.local.json ({"zones": {"entrance": {...}}}) so the mapping can be
+ * corrected against the hardware without editing code.
+ */
+const defaultZones = {
   entrance: {
     name: "PORT1 · UCS5603 / 485",
     port: 1,
     physicalPort: 1,
     icType: "UCS5603",
     outputMode: "485",
+    // DMX start address, used by the raw channel probes only.
     startAddress: 1,
-    // The universe shown in the ZQ817SA menu.
-    universe: 1,
-    // Art-Net encodes addresses from zero. Leave at 0 first; use the UI's
-    // zero-based diagnostic if the controller labels its first universe "1".
-    wireUniverseOffset: 0,
-    universeCount: 1,
-    // One RGB universe has room for 170 pixels. Replace this if PORT1 uses
-    // fewer pixels; it is intentionally filled for the initial diagnosis.
-    pixelCount: 170,
+    // Wire universe of this port's FIRST universe. Art-Net addresses universes
+    // from zero while the controller's panel counts from one, so a panel start
+    // universe of 1 is wire universe 0. Sending 1-4 instead of 0-3 left the
+    // first 170 pixels dark and pushed the last universe off the end of the
+    // port. `npm run discover` prints what PORT1 actually listens on.
+    startUniverse: 0,
+    // 10 m x 60 LED/m. Confirm with the pixel-walk diagnostic.
+    pixelCount: 600,
+    // 3 for RGB, 4 for RGBW (`Light Color Deptch` on the controller).
+    channelsPerPixel: 3,
+    // 170 RGB pixels fill 510 of 512 channels, so no pixel straddles a universe
+    // boundary. The boundary probe confirms the controller agrees.
+    pixelsPerUniverse: 170,
     colorOrder: "RGB",
+    // Set when the data line enters the far end of the run and the walk test
+    // therefore travels backwards.
+    reverse: false,
   },
 };
+
+function mergeOverrides(base, overrides) {
+  if (!overrides || typeof overrides !== "object") return { ...base };
+  const merged = { ...base };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (key in base && value !== undefined && value !== null) merged[key] = value;
+  }
+  return merged;
+}
+
+export const zones = Object.fromEntries(
+  Object.entries(defaultZones).map(([id, zone]) => [id, mergeOverrides(zone, local.zones?.[id])])
+);
+
+const clampInt = (value, min, max) => Math.min(max, Math.max(min, Math.round(value)));
+
+/**
+ * Everything the frame builder needs, with the derived values in one place:
+ * how many pixels fit in a universe, and therefore how many universes this zone
+ * occupies and which wire universes those are.
+ */
+export function geometryOf(zone) {
+  const channelsPerPixel = clampInt(zone.channelsPerPixel ?? 3, 1, 4);
+  const maxPerUniverse = Math.floor(CHANNELS_PER_UNIVERSE / channelsPerPixel);
+  const pixelsPerUniverse = clampInt(zone.pixelsPerUniverse ?? maxPerUniverse, 1, maxPerUniverse);
+  const pixelCount = clampInt(zone.pixelCount ?? pixelsPerUniverse, 1, pixelsPerUniverse * MAX_UNIVERSES_PER_PORT);
+  // Pad or trim the colour order so it always describes exactly one pixel.
+  const colorOrder = (String(zone.colorOrder ?? "RGB").toUpperCase() + "W")
+    .slice(0, channelsPerPixel)
+    .padEnd(channelsPerPixel, "W");
+  return {
+    channelsPerPixel,
+    pixelsPerUniverse,
+    pixelCount,
+    colorOrder,
+    startUniverse: clampInt(zone.startUniverse ?? 0, 0, 0x7fff),
+    physicalPort: clampInt(zone.physicalPort ?? 0, 0, 255),
+    reverse: Boolean(zone.reverse),
+    universeCount: Math.ceil(pixelCount / pixelsPerUniverse),
+  };
+}
+
+/** The wire universes a zone occupies, first to last. */
+export function universesOf(zone) {
+  const { startUniverse, universeCount } = geometryOf(zone);
+  return Array.from({ length: universeCount }, (_, index) => startUniverse + index);
+}
+
+const NUMERIC_FIELDS = {
+  startUniverse: [0, 0x7fff],
+  pixelCount: [1, MAX_UNIVERSES_PER_PORT * CHANNELS_PER_UNIVERSE],
+  channelsPerPixel: [1, 4],
+  pixelsPerUniverse: [1, CHANNELS_PER_UNIVERSE],
+};
+
+/**
+ * Apply a mapping change to a live zone. Validation is strict because a wrong
+ * value here silently addresses the wrong part of the strip.
+ */
+export function updateZone(zoneId, patch) {
+  const zone = zones[zoneId];
+  if (!zone) throw new Error("Unknown zone.");
+  const applied = {};
+  for (const [field, [min, max]] of Object.entries(NUMERIC_FIELDS)) {
+    if (patch[field] === undefined) continue;
+    const value = Number(patch[field]);
+    if (!Number.isFinite(value) || value < min || value > max) {
+      throw new Error(`${field} must be a number from ${min} to ${max}.`);
+    }
+    applied[field] = Math.round(value);
+  }
+  if (patch.colorOrder !== undefined) {
+    const order = String(patch.colorOrder).toUpperCase();
+    if (!/^[RGBW]{1,4}$/.test(order)) throw new Error("colorOrder must use the letters R, G, B and W.");
+    applied.colorOrder = order;
+  }
+  if (patch.reverse !== undefined) applied.reverse = Boolean(patch.reverse);
+
+  const geometry = geometryOf({ ...zone, ...applied });
+  if (geometry.universeCount > MAX_UNIVERSES_PER_PORT) {
+    throw new Error(
+      `That needs ${geometry.universeCount} universes; the controller allows ${MAX_UNIVERSES_PER_PORT} per port.`
+    );
+  }
+  Object.assign(zone, applied);
+  return { zone, applied, geometry };
+}
+
+/** Persist a zone's mapping to controller.local.json, keeping the rest of the file. */
+export function saveZoneOverrides(zoneId) {
+  const zone = zones[zoneId];
+  if (!zone) throw new Error("Unknown zone.");
+  const file = readLocalFile();
+  const { startUniverse, pixelCount, channelsPerPixel, pixelsPerUniverse, colorOrder, reverse } = zone;
+  file.zones = {
+    ...file.zones,
+    [zoneId]: { startUniverse, pixelCount, channelsPerPixel, pixelsPerUniverse, colorOrder, reverse },
+  };
+  const temporary = `${LOCAL_FILE}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(file, null, 2)}\n`);
+  renameSync(temporary, LOCAL_FILE);
+  return file.zones[zoneId];
+}

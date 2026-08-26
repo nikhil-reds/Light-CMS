@@ -6,90 +6,175 @@
   <title>LED Control</title>
   <style>
     :root { color-scheme: dark; font-family: Inter, system-ui, sans-serif; background: #0b1020; color: #eef2ff; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
-    main { width: min(420px, calc(100% - 32px)); background: #151c33; border: 1px solid #2c385d; border-radius: 16px; padding: 24px; box-shadow: 0 24px 70px #0006; }
-    h1 { margin: 0 0 6px; font-size: 1.5rem; } p { color: #b7c2e5; margin-top: 0; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px 0; }
+    main { width: min(560px, calc(100% - 32px)); background: #151c33; border: 1px solid #2c385d; border-radius: 16px; padding: 24px; box-shadow: 0 24px 70px #0006; }
+    h1 { margin: 0 0 6px; font-size: 1.5rem; } h2 { font-size: .85rem; text-transform: uppercase; letter-spacing: .08em; color: #8d9ac4; margin: 26px 0 10px; }
+    p { color: #b7c2e5; margin-top: 0; }
     label { display: grid; gap: 8px; margin: 18px 0; font-weight: 600; } input, select, button { font: inherit; }
-    select, input[type="color"] { min-height: 44px; border-radius: 9px; border: 1px solid #43527f; background: #0d1428; color: inherit; padding: 6px; }
-    input[type="color"] { width: 100%; } .range-line { display: flex; align-items: center; gap: 12px; } input[type="range"] { flex: 1; }
-    .actions { display: flex; gap: 12px; margin-top: 24px; } button { border: 0; border-radius: 9px; padding: 12px 16px; cursor: pointer; font-weight: 700; }
-    #apply { background: #7c9cff; color: #071126; flex: 1; } #off { background: #303a59; color: #eef2ff; }
+    select, input[type="color"], input[type="number"] { min-height: 44px; border-radius: 9px; border: 1px solid #43527f; background: #0d1428; color: inherit; padding: 6px 10px; width: 100%; }
+    .range-line { display: flex; align-items: center; gap: 12px; } input[type="range"] { flex: 1; }
+    .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; } button { border: 0; border-radius: 9px; padding: 12px 16px; cursor: pointer; font-weight: 700; }
+    #apply { background: #7c9cff; color: #071126; flex: 1; min-width: 160px; } #off { background: #303a59; color: #eef2ff; }
+    .diagnostics button { background: #24304f; color: #cbd6ff; font-weight: 600; flex: 1 1 45%; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; }
+    .grid label { margin: 0; font-size: .8rem; font-weight: 600; color: #b7c2e5; }
+    .apply-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: end; }
     #status { min-height: 22px; margin: 18px 0 0; font-size: .9rem; } .error { color: #ff9e9e; } .success { color: #9af0ba; }
-    #hold { margin: 10px 0 0; font-size: .8rem; color: #8d9ac4; }
+    #hold, #mapping-summary { margin: 8px 0 0; font-size: .8rem; color: #8d9ac4; }
+    .save { background: #303a59; color: #eef2ff; }
   </style>
 </head>
 <body>
   <main>
     <h1>LED Control</h1>
     <p id="controller">Loading controller configuration…</p>
+
     <label>Zone <select id="zone"></select></label>
-    <label>Colour <input id="colour" type="color" value="#ff2800"></label>
+
+    <div class="apply-row">
+      <label>Colour <input id="colour" type="color" value="#ff2800"></label>
+      <label>Start universe <select id="startUniverse"></select></label>
+    </div>
+
     <label>Brightness <span class="range-line"><input id="brightness" type="range" min="0" max="100" value="80"><output id="brightness-value">80%</output></span></label>
+
     <div class="actions"><button id="apply">Apply colour</button><button id="off">Turn off</button></div>
-    <div class="actions"><button id="channel-test">Test RGB channels · U1</button><button id="pixel-test">Test UCS5603 pixels</button></div>
-    <div class="actions"><button id="zero-based-test">Test RGB channels · wire U0</button></div>
+
+    <h2>Strip mapping</h2>
+    <div class="grid">
+      <label>Pixels <input id="pixelCount" type="number" min="1" max="1020" step="1"></label>
+      <label>Channels / pixel <input id="channelsPerPixel" type="number" min="1" max="4" step="1"></label>
+      <label>Pixels / universe <input id="pixelsPerUniverse" type="number" min="1" max="512" step="1"></label>
+      <label>Colour order <select id="colorOrder"><option>RGB</option><option>GRB</option><option>BRG</option><option>BGR</option><option>RBG</option><option>GBR</option><option>RGBW</option><option>GRBW</option></select></label>
+    </div>
+    <p id="mapping-summary"></p>
+    <div class="actions"><button id="save-mapping" class="save">Save mapping as default</button></div>
+
+    <h2>Diagnostics</h2>
+    <div class="actions diagnostics">
+      <button id="universe-map">Universe map</button>
+      <button id="boundary-probe">Boundary probe</button>
+      <button id="pixel-walk">Pixel walk</button>
+      <button id="channel-sweep">Channel sweep</button>
+    </div>
+
     <p id="status" aria-live="polite"></p>
     <p id="hold"></p>
   </main>
   <script>
-    const zone = document.querySelector('#zone');
-    const colour = document.querySelector('#colour');
-    const brightness = document.querySelector('#brightness');
-    const brightnessValue = document.querySelector('#brightness-value');
-    const status = document.querySelector('#status');
-    const hold = document.querySelector('#hold');
+    const el = (id) => document.querySelector(`#${id}`);
+    const zone = el('zone');
+    const colour = el('colour');
+    const brightness = el('brightness');
+    const brightnessValue = el('brightness-value');
+    const status = el('status');
+    const hold = el('hold');
+    const summary = el('mapping-summary');
+    const MAPPING_FIELDS = ['startUniverse', 'pixelCount', 'channelsPerPixel', 'pixelsPerUniverse', 'colorOrder'];
+    let zonesById = {};
     let current = {};
-    let refreshHz = 0;
+
+    // The controller accepts at most six universes per port, so a start universe
+    // beyond 15 is never useful here; the list stays short enough to scan.
+    for (let universe = 0; universe <= 15; universe += 1) {
+      el('startUniverse').add(new Option(`Universe ${universe}`, universe));
+    }
+
     brightness.addEventListener('input', () => brightnessValue.value = `${brightness.value}%`);
     const show = (message, kind = '') => { status.textContent = message; status.className = kind; };
     const hex = ({ r, g, b }) => '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
-    const showHold = (text) => { hold.textContent = text; };
-    function loadZoneState(id) {
-      const saved = current[id];
-      if (!saved) return;
-      colour.value = hex(saved);
-      brightness.value = saved.brightness;
-      brightnessValue.value = `${saved.brightness}%`;
-    }
-    zone.addEventListener('change', () => loadZoneState(zone.value));
+
     async function request(path, body) {
-      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Request failed');
       return result;
     }
-    document.querySelector('#apply').addEventListener('click', async () => {
+
+    function describe(result) {
+      if (!result.universes) return '';
+      return `Universes ${result.universes.join(', ')} · ${result.pixelCount} pixels · held at ${result.refreshHz} Hz.`;
+    }
+
+    function loadZone(id) {
+      const zoneData = zonesById[id];
+      if (!zoneData) return;
+      for (const field of MAPPING_FIELDS) el(field).value = zoneData[field];
+      const saved = current[id];
+      if (saved) {
+        colour.value = hex(saved);
+        brightness.value = saved.brightness;
+        brightnessValue.value = `${saved.brightness}%`;
+      }
+      const { universes, pixelCount } = { universes: zoneData.geometry.universeCount, pixelCount: zoneData.geometry.pixelCount };
+      const first = zoneData.geometry.startUniverse;
+      summary.textContent = `${pixelCount} pixels fill universes ${first}–${first + universes - 1} on port ${zoneData.geometry.physicalPort}.`;
+    }
+    zone.addEventListener('change', () => loadZone(zone.value));
+
+    /** Mapping changes go on air immediately, so the strip can be judged live. */
+    async function pushMapping(extra = {}) {
+      const patch = Object.fromEntries(MAPPING_FIELDS.map((field) => [field, el(field).value]));
+      const result = await request(`/api/zones/${zone.value}/config`, { ...patch, ...extra });
+      zonesById[zone.value] = { ...zonesById[zone.value], ...patch, geometry: result.geometry };
+      loadZone(zone.value);
+      return result;
+    }
+    for (const field of MAPPING_FIELDS) {
+      el(field).addEventListener('change', async () => {
+        try {
+          const result = await pushMapping();
+          show(`Mapping applied. ${describe(result)}`, 'success');
+        } catch (error) { show(error.message, 'error'); }
+      });
+    }
+    el('save-mapping').addEventListener('click', async () => {
+      try {
+        await pushMapping({ save: true });
+        show('Mapping saved to controller.local.json — it survives a restart now.', 'success');
+      } catch (error) { show(error.message, 'error'); }
+    });
+
+    el('apply').addEventListener('click', async () => {
       const value = parseInt(colour.value.slice(1), 16);
       const settings = { r: value >> 16, g: (value >> 8) & 255, b: value & 255, brightness: +brightness.value };
       try {
-        const r = await request(`/api/zones/${zone.value}/color`, settings);
+        const result = await request(`/api/zones/${zone.value}/color`, settings);
         current[zone.value] = settings;
-        show(`Applied on ${r.controller}, wire universe ${r.wireUniverse}.`, 'success');
-        showHold(`Held on air at ${r.refreshHz} Hz — the controller keeps this colour until you change it.`);
+        show(`Applied on ${result.controller}.`, 'success');
+        hold.textContent = describe(result) + ' The controller keeps this colour until you change it.';
       } catch (error) { show(error.message, 'error'); }
     });
-    document.querySelector('#off').addEventListener('click', async () => {
+
+    el('off').addEventListener('click', async () => {
       try {
-        const r = await request(`/api/zones/${zone.value}/off`);
+        const result = await request(`/api/zones/${zone.value}/off`);
         current[zone.value] = { r: 0, g: 0, b: 0, brightness: 0 };
-        show(`Turned off ${r.zone}.`, 'success');
-        showHold(`Blackout held on air at ${r.refreshHz} Hz.`);
+        show(`Turned off ${result.zone}.`, 'success');
+        hold.textContent = `Blackout ${describe(result)}`;
       } catch (error) { show(error.message, 'error'); }
     });
-    const runTest = (button, path, message) => document.querySelector(button).addEventListener('click', async () => {
-      try { show(message); const r = await request(`/api/zones/${zone.value}/${path}`); show(`Test completed on wire universe ${r.wireUniverse}; the last applied colour is back on air.`, 'success'); }
-      catch (error) { show(error.message, 'error'); }
-    });
-    runTest('#channel-test', 'channel-test', 'Testing channels 1–3 on wire universe 1…');
-    runTest('#pixel-test', 'pixel-test', 'Testing UCS5603 pixel-frame output…');
-    runTest('#zero-based-test', 'zero-based-channel-test', 'Testing channels 1–3 on wire universe 0…');
+
+    const DIAGNOSTICS = {
+      'universe-map': ['Painting one colour per universe…', (r) => `Universe map held on air — ${r.legend.map(l => `U${l.universe} ${l.color} (px ${l.pixels})`).join(', ')}. Any dark section is a universe the port is not receiving.`],
+      'boundary-probe': ['Marking the universe seams…', (r) => `Seams marked at pixels ${r.seams.join(', ')} — ${r.marker}. Red meeting green with no gap means the packing matches.`],
+      'pixel-walk': ['Walking a block of pixels along the run…', (r) => r.cancelled ? 'Walk cancelled by a newer command.' : `Walked ${r.steps} positions in blocks of ${r.size}; the last applied colour is back on air.`],
+      'channel-sweep': ['Sweeping raw DMX channels…', (r) => r.cancelled ? 'Sweep cancelled by a newer command.' : `Swept ${r.steps} blocks of ${r.block} channels on universe ${r.universe}; the last applied colour is back on air.`],
+    };
+    for (const [action, [pending, done]] of Object.entries(DIAGNOSTICS)) {
+      el(action).addEventListener('click', async () => {
+        try { show(pending); show(done(await request(`/api/zones/${zone.value}/${action}`)), 'success'); }
+        catch (error) { show(error.message, 'error'); }
+      });
+    }
+
     fetch('/api/zones').then(r => r.json()).then(data => {
+      zonesById = data.zones;
       current = data.current ?? {};
-      refreshHz = data.refreshHz;
-      document.querySelector('#controller').textContent = `Controller: ${data.controller} · Art-Net U${data.zones.entrance.universe} · UCS5603 / 485`;
+      el('controller').textContent = `Controller: ${data.controller} · UCS5603 / 485 · output held at ${data.refreshHz} Hz`;
       Object.entries(data.zones).forEach(([id, value]) => zone.add(new Option(value.name, id)));
-      loadZoneState(zone.value);
-      if (data.holding?.length) showHold(`Output held on air at ${refreshHz} Hz.`);
+      loadZone(zone.value);
+      if (data.holding?.length) hold.textContent = `Output held on air at ${data.refreshHz} Hz.`;
     }).catch(() => show('Could not load controller configuration.', 'error'));
   </script>
 </body>
