@@ -1,6 +1,6 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
-import { controller, controllerTargets, geometryOf, saveZoneOverrides, updateZone, universesOf, zones } from "./config.js";
+import { controller, controllerTargets, geometryOf, saveZoneOverrides, targetMode, updateZone, universesOf, zones } from "./config.js";
 import { buildUniverseFrames, channelBlockFrame, solidColorFrames } from "./artnet.js";
 import { ArtNetStream } from "./stream.js";
 import { loadState, saveState } from "./state.js";
@@ -33,6 +33,18 @@ const UNIVERSE_COLORS = [
   { name: "magenta", r: 255, g: 0, b: 255 },
 ];
 
+// Deliberately mixed, so no channel can be zero: a section that renders one of
+// these as a pure primary is losing a channel, and a section showing a colour
+// from an earlier test is not updating at all.
+const MIXED_COLORS = [
+  { name: "amber", r: 255, g: 140, b: 40 },
+  { name: "pink", r: 255, g: 105, b: 180 },
+  { name: "violet", r: 150, g: 60, b: 210 },
+  { name: "sky blue", r: 100, g: 200, b: 235 },
+  { name: "lime", r: 170, g: 255, b: 60 },
+  { name: "teal", r: 60, g: 220, b: 190 },
+];
+
 function respond(response, status, body, type = "application/json") {
   response.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store" });
   response.end(type === "application/json" ? JSON.stringify(body) : body);
@@ -57,6 +69,11 @@ function number(value, name, min, max) {
     throw new Error(`${name} must be a number from ${min} to ${max}.`);
   }
   return Math.round(value);
+}
+
+/** The configured targets, or an empty list when the network is not set up yet. */
+function safeTargets() {
+  try { return controllerTargets(); } catch { return []; }
 }
 
 function getZone(zoneId) {
@@ -198,6 +215,59 @@ async function runChannelSweep(zoneId, options = {}) {
   return { ...zoneReport(zoneId), universe, block, stepMs, steps: blocks.length };
 }
 
+/**
+ * Hue map — one mixed colour per universe, held on air. Every channel is
+ * non-zero in each hue, so a section that comes out as a pure primary is losing
+ * a channel, while a section showing a colour from an earlier test is not being
+ * updated. Pure primaries cannot tell these apart, which is why the universe map
+ * left the question open.
+ */
+async function runHueMap(zoneId) {
+  nextGeneration();
+  const zone = getZone(zoneId);
+  const { pixelsPerUniverse, pixelCount } = geometryOf(zone);
+  await paint(zoneId, (_run, wireIndex) => MIXED_COLORS[Math.floor(wireIndex / pixelsPerUniverse) % MIXED_COLORS.length]);
+  const legend = universesOf(zone).map((universe, index) => ({
+    universe,
+    color: MIXED_COLORS[index % MIXED_COLORS.length].name,
+    rgb: `${MIXED_COLORS[index % MIXED_COLORS.length].r},${MIXED_COLORS[index % MIXED_COLORS.length].g},${MIXED_COLORS[index % MIXED_COLORS.length].b}`,
+    pixels: `${index * pixelsPerUniverse + 1}–${Math.min((index + 1) * pixelsPerUniverse, pixelCount)}`,
+  }));
+  return { ...zoneReport(zoneId), held: true, legend };
+}
+
+/**
+ * Stale-section detector — alternates the whole run between two mixed colours.
+ * Every section should change together; one that lags, freezes or only sometimes
+ * follows is dropping frames rather than rendering them wrongly.
+ */
+async function runStaleCheck(zoneId, options = {}) {
+  const token = nextGeneration();
+  const cycles = number(options.cycles ?? 8, "cycles", 1, 60);
+  const stepMs = number(options.stepMs ?? 1000, "stepMs", 100, 5000);
+  const pair = [MIXED_COLORS[0], MIXED_COLORS[3]];
+  const before = stream.stats;
+  for (let cycle = 0; cycle < cycles; cycle += 1) {
+    if (token !== generation) return { ...zoneReport(zoneId), cancelled: true, cycles };
+    const color = pair[cycle % 2];
+    await paint(zoneId, () => color);
+    await sleep(stepMs);
+  }
+  const after = stream.stats;
+  if (token === generation) await restoreZone(zoneId);
+  return {
+    ...zoneReport(zoneId),
+    cycles,
+    stepMs,
+    colors: pair.map((color) => color.name),
+    // Every universe should have climbed by the same amount over the run.
+    framesSent: after.map(({ universe, sent }) => ({
+      universe,
+      sent: sent - (before.find((entry) => entry.universe === universe)?.sent ?? 0),
+    })),
+  };
+}
+
 /** Change the zone's mapping live, then re-render whatever colour is held. */
 async function configureZone(zoneId, patch) {
   nextGeneration();
@@ -213,6 +283,8 @@ const ACTIONS = {
   color: (zoneId, body) => writeZone(zoneId, body),
   off: (zoneId) => writeZone(zoneId, { r: 0, g: 0, b: 0, brightness: 0 }),
   "universe-map": (zoneId) => runUniverseMap(zoneId),
+  "hue-map": (zoneId) => runHueMap(zoneId),
+  "stale-check": (zoneId, body) => runStaleCheck(zoneId, body),
   "boundary-probe": (zoneId) => runBoundaryProbe(zoneId),
   "pixel-walk": (zoneId, body) => runPixelWalk(zoneId, body),
   "channel-sweep": (zoneId, body) => runChannelSweep(zoneId, body),
@@ -229,6 +301,10 @@ const server = http.createServer(async (request, response) => {
         zones: Object.fromEntries(Object.entries(zones).map(([id, zone]) => [id, { ...zone, geometry: geometryOf(zone) }])),
         refreshHz: stream.refreshHz,
         holding: stream.holding,
+        stats: stream.stats,
+        pacing: stream.pacing,
+        targets: { mode: targetMode, hosts: safeTargets() },
+        lastError: stream.lastError?.message ?? null,
         current: state,
       });
     }
@@ -249,7 +325,8 @@ const server = http.createServer(async (request, response) => {
 
 server.listen(PORT, async () => {
   console.log(`LED controller running at http://localhost:${PORT}`);
-  console.log(`Holding Art-Net output at ${stream.refreshHz} Hz so the controller never falls back to its built-in program.`);
+  const { refreshHz, universeGapMs } = stream.pacing;
+  console.log(`Holding Art-Net output at ${refreshHz} Hz (${universeGapMs} ms between universes) to ${targetMode} ${safeTargets().join(", ") || "nowhere — network not configured"}.`);
   for (const [zoneId, zone] of Object.entries(zones)) {
     const geometry = geometryOf(zone);
     console.log(

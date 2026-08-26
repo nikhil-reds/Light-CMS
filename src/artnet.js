@@ -2,6 +2,17 @@ import dgram from "node:dgram";
 
 const ART_NET_PORT = 6454;
 
+// Art-Net sequence numbers run 1-255 per universe and wrap; zero is the special
+// value that disables sequence handling, so a node can neither order frames nor
+// notice one went missing. Tracked per universe because each is its own stream.
+const sequences = new Map();
+
+function nextSequence(universe) {
+  const next = (sequences.get(universe) ?? 0) % 255 + 1;
+  sequences.set(universe, next);
+  return next;
+}
+
 // One long-lived socket. Re-creating a socket per packet is fine for a few
 // one-shot bursts, but the output stream sends tens of packets per second.
 let socketPromise;
@@ -77,7 +88,7 @@ export function sendArtDmx({ hosts, universe, data, physical = 0 }) {
   packet.write("Art-Net\0", 0, "ascii");
   packet.writeUInt16LE(0x5000, 8); // OpDmx
   packet.writeUInt16BE(14, 10); // Art-Net protocol version
-  packet[12] = 0; // sequence: zero disables sequence handling
+  packet[12] = nextSequence(universe);
   packet[13] = physical;
   packet.writeUInt16LE(universe, 14);
   packet.writeUInt16BE(data.length, 16);
@@ -122,13 +133,20 @@ const clampByte = (value) => Math.min(255, Math.max(0, Math.round(value || 0)));
  * @returns {{universe: number, data: Buffer}[]} one full 512-byte frame per universe
  */
 export function buildUniverseFrames(geometry, colorAt, brightness = 100) {
-  const { pixelCount, channelsPerPixel, pixelsPerUniverse, colorOrder, startUniverse, universeCount, reverse } = geometry;
+  const { pixelCount, channelsPerPixel, pixelsPerUniverse, colorOrders, startUniverse, universeCount, reverse, gamma } = geometry;
   const scale = brightness / 100;
+  // A 256-entry table costs nothing to build and keeps the per-pixel loop to a
+  // lookup even for a 600-pixel run.
+  const curve = Array.from({ length: 256 }, (_, value) =>
+    clampByte(gamma === 1 ? value * scale : 255 * (((value * scale) / 255) ** (1 / gamma)))
+  );
   const frames = [];
   for (let index = 0; index < universeCount; index += 1) {
     // Always send the complete DMX universe. Although Art-Net permits a shorter
     // payload, the ZQ817SA and other low-cost pixel controllers can ignore it.
     const data = Buffer.alloc(512);
+    // Sections joined from differently wired reels can each carry their own order.
+    const colorOrder = colorOrders?.[index] ?? geometry.colorOrder;
     const first = index * pixelsPerUniverse;
     const count = Math.min(pixelsPerUniverse, pixelCount - first);
     for (let slot = 0; slot < count; slot += 1) {
@@ -139,7 +157,7 @@ export function buildUniverseFrames(geometry, colorAt, brightness = 100) {
       const offset = slot * channelsPerPixel;
       for (let channel = 0; channel < channelsPerPixel; channel += 1) {
         const component = colorOrder[channel].toLowerCase();
-        data[offset + channel] = clampByte(color[component] * scale);
+        data[offset + channel] = curve[clampByte(color[component])];
       }
     }
     frames.push({ universe: startUniverse + index, data });

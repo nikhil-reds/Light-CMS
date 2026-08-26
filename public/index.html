@@ -45,6 +45,7 @@
       <label>Pixels <input id="pixelCount" type="number" min="1" max="1020" step="1"></label>
       <label>Channels / pixel <input id="channelsPerPixel" type="number" min="1" max="4" step="1"></label>
       <label>Pixels / universe <input id="pixelsPerUniverse" type="number" min="1" max="512" step="1"></label>
+      <label>Gamma lift <input id="gamma" type="number" min="0.1" max="4" step="0.1"></label>
       <label>Colour order <select id="colorOrder"><option>RGB</option><option>GRB</option><option>BRG</option><option>BGR</option><option>RBG</option><option>GBR</option><option>RGBW</option><option>GRBW</option></select></label>
     </div>
     <p id="mapping-summary"></p>
@@ -52,6 +53,8 @@
 
     <h2>Diagnostics</h2>
     <div class="actions diagnostics">
+      <button id="hue-map">Hue map (mixed colours)</button>
+      <button id="stale-check">Stale-section check</button>
       <button id="universe-map">Universe map</button>
       <button id="boundary-probe">Boundary probe</button>
       <button id="pixel-walk">Pixel walk</button>
@@ -70,7 +73,7 @@
     const status = el('status');
     const hold = el('hold');
     const summary = el('mapping-summary');
-    const MAPPING_FIELDS = ['startUniverse', 'pixelCount', 'channelsPerPixel', 'pixelsPerUniverse', 'colorOrder'];
+    const MAPPING_FIELDS = ['startUniverse', 'pixelCount', 'channelsPerPixel', 'pixelsPerUniverse', 'colorOrder', 'gamma'];
     let zonesById = {};
     let current = {};
 
@@ -156,6 +159,8 @@
     });
 
     const DIAGNOSTICS = {
+      'hue-map': ['Painting a different mixed colour per universe…', (r) => `Hue map held on air — ${r.legend.map(l => `U${l.universe} ${l.color} (${l.rgb})`).join(', ')}. A section showing a pure primary is losing a channel; one showing an older test colour is not updating.`],
+      'stale-check': ['Alternating two mixed colours across the whole run…', (r) => r.cancelled ? 'Stale check cancelled by a newer command.' : `Alternated ${r.colors.join(' / ')} ${r.cycles} times. Frames sent per universe: ${r.framesSent.map(f => `U${f.universe}:${f.sent}`).join(', ')} — equal counts mean the bridge fed every section the same.`],
       'universe-map': ['Painting one colour per universe…', (r) => `Universe map held on air — ${r.legend.map(l => `U${l.universe} ${l.color} (px ${l.pixels})`).join(', ')}. Any dark section is a universe the port is not receiving.`],
       'boundary-probe': ['Marking the universe seams…', (r) => `Seams marked at pixels ${r.seams.join(', ')} — ${r.marker}. Red meeting green with no gap means the packing matches.`],
       'pixel-walk': ['Walking a block of pixels along the run…', (r) => r.cancelled ? 'Walk cancelled by a newer command.' : `Walked ${r.steps} positions in blocks of ${r.size}; the last applied colour is back on air.`],
@@ -171,7 +176,7 @@
     fetch('/api/zones').then(r => r.json()).then(data => {
       zonesById = data.zones;
       current = data.current ?? {};
-      el('controller').textContent = `Controller: ${data.controller} · UCS5603 / 485 · output held at ${data.refreshHz} Hz`;
+      el('controller').textContent = `Controller: ${data.controller} · UCS5603 / 485 · ${data.targets.mode} to ${data.targets.hosts.join(', ') || 'nowhere'} · ${data.pacing.refreshHz} Hz, ${data.pacing.universeGapMs} ms between universes`;
       Object.entries(data.zones).forEach(([id, value]) => zone.add(new Option(value.name, id)));
       loadZone(zone.value);
       if (data.holding?.length) hold.textContent = `Output held on air at ${data.refreshHz} Hz.`;

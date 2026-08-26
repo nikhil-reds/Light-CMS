@@ -55,16 +55,27 @@ export const controller = {
   port: 6454,
 };
 
-/** Unicast + broadcast targets, or a message explaining what is missing. */
+// Sending every frame twice — once unicast, once to the directed broadcast —
+// doubles the packet rate the controller has to absorb, and a four-universe zone
+// at 30 Hz is already 240 packets a second. Unicast alone is enough once the
+// address is known; ARTNET_TARGETS=both restores the belt-and-braces behaviour
+// for firmware that only listens to broadcast.
+const TARGET_MODE = pick(process.env.ARTNET_TARGETS, local.targets, "unicast").toLowerCase();
+
+const MISSING_NETWORK =
+  "Controller network is not configured. Run `npm run discover` to find the ZQ817SA, " +
+  "then set host/broadcast in controller.local.json or pass CONTROLLER_HOST and ARTNET_BROADCAST.";
+
+/** Where each Art-Net packet goes, or a message explaining what is missing. */
 export function controllerTargets() {
-  if (!controller.host || !controller.broadcast) {
-    throw new Error(
-      "Controller network is not configured. Run `npm run discover` to find the ZQ817SA, " +
-        "then set host/broadcast in controller.local.json or pass CONTROLLER_HOST and ARTNET_BROADCAST."
-    );
-  }
-  return [controller.host, controller.broadcast];
+  const targets = [];
+  if (TARGET_MODE !== "broadcast" && controller.host) targets.push(controller.host);
+  if (TARGET_MODE !== "unicast" && controller.broadcast) targets.push(controller.broadcast);
+  if (targets.length === 0) throw new Error(MISSING_NETWORK);
+  return targets;
 }
+
+export const targetMode = TARGET_MODE;
 
 // One Art-Net universe carries 512 DMX channels, and the ZQ817SA accepts up to
 // six universes per output port (manual section 4.10.3), so a single port tops
@@ -101,7 +112,13 @@ const defaultZones = {
     // 170 RGB pixels fill 510 of 512 channels, so no pixel straddles a universe
     // boundary. The boundary probe confirms the controller agrees.
     pixelsPerUniverse: 170,
+    // One order for the whole run, or an array with one entry per universe when
+    // the run joins reels that are wired differently.
     colorOrder: "RGB",
+    // Lifts mid-range channels to compensate for a controller that crushes them:
+    // out = 255 * (in/255) ** (1/gamma). 1 leaves the values untouched, which is
+    // what every measurement so far was taken with.
+    gamma: 1,
     // Set when the data line enters the far end of the run and the walk test
     // therefore travels backwards.
     reverse: false,
@@ -133,19 +150,24 @@ export function geometryOf(zone) {
   const maxPerUniverse = Math.floor(CHANNELS_PER_UNIVERSE / channelsPerPixel);
   const pixelsPerUniverse = clampInt(zone.pixelsPerUniverse ?? maxPerUniverse, 1, maxPerUniverse);
   const pixelCount = clampInt(zone.pixelCount ?? pixelsPerUniverse, 1, pixelsPerUniverse * MAX_UNIVERSES_PER_PORT);
-  // Pad or trim the colour order so it always describes exactly one pixel.
-  const colorOrder = (String(zone.colorOrder ?? "RGB").toUpperCase() + "W")
-    .slice(0, channelsPerPixel)
-    .padEnd(channelsPerPixel, "W");
+  // Pad or trim each colour order so it always describes exactly one pixel.
+  const normalizeOrder = (order) =>
+    (String(order ?? "RGB").toUpperCase() + "W").slice(0, channelsPerPixel).padEnd(channelsPerPixel, "W");
+  const orders = (Array.isArray(zone.colorOrder) ? zone.colorOrder : [zone.colorOrder]).map(normalizeOrder);
+  const universeCount = Math.ceil(pixelCount / pixelsPerUniverse);
+  const gammaValue = Number(zone.gamma);
   return {
     channelsPerPixel,
     pixelsPerUniverse,
     pixelCount,
-    colorOrder,
+    colorOrder: orders[0],
+    // One entry per universe; sections that are not overridden reuse the first.
+    colorOrders: Array.from({ length: universeCount }, (_, index) => orders[index] ?? orders[0]),
+    gamma: Number.isFinite(gammaValue) && gammaValue > 0 ? gammaValue : 1,
     startUniverse: clampInt(zone.startUniverse ?? 0, 0, 0x7fff),
     physicalPort: clampInt(zone.physicalPort ?? 0, 0, 255),
     reverse: Boolean(zone.reverse),
-    universeCount: Math.ceil(pixelCount / pixelsPerUniverse),
+    universeCount,
   };
 }
 
@@ -160,6 +182,7 @@ const NUMERIC_FIELDS = {
   pixelCount: [1, MAX_UNIVERSES_PER_PORT * CHANNELS_PER_UNIVERSE],
   channelsPerPixel: [1, 4],
   pixelsPerUniverse: [1, CHANNELS_PER_UNIVERSE],
+  gamma: [0.1, 4],
 };
 
 /**
@@ -176,12 +199,17 @@ export function updateZone(zoneId, patch) {
     if (!Number.isFinite(value) || value < min || value > max) {
       throw new Error(`${field} must be a number from ${min} to ${max}.`);
     }
-    applied[field] = Math.round(value);
+    // Gamma is the one fractional setting; everything else is whole units.
+    applied[field] = field === "gamma" ? Math.round(value * 100) / 100 : Math.round(value);
   }
   if (patch.colorOrder !== undefined) {
-    const order = String(patch.colorOrder).toUpperCase();
-    if (!/^[RGBW]{1,4}$/.test(order)) throw new Error("colorOrder must use the letters R, G, B and W.");
-    applied.colorOrder = order;
+    const orders = (Array.isArray(patch.colorOrder) ? patch.colorOrder : [patch.colorOrder]).map((entry) =>
+      String(entry).toUpperCase()
+    );
+    if (!orders.every((order) => /^[RGBW]{1,4}$/.test(order))) {
+      throw new Error("colorOrder must use the letters R, G, B and W.");
+    }
+    applied.colorOrder = Array.isArray(patch.colorOrder) ? orders : orders[0];
   }
   if (patch.reverse !== undefined) applied.reverse = Boolean(patch.reverse);
 
@@ -200,10 +228,10 @@ export function saveZoneOverrides(zoneId) {
   const zone = zones[zoneId];
   if (!zone) throw new Error("Unknown zone.");
   const file = readLocalFile();
-  const { startUniverse, pixelCount, channelsPerPixel, pixelsPerUniverse, colorOrder, reverse } = zone;
+  const { startUniverse, pixelCount, channelsPerPixel, pixelsPerUniverse, colorOrder, gamma, reverse } = zone;
   file.zones = {
     ...file.zones,
-    [zoneId]: { startUniverse, pixelCount, channelsPerPixel, pixelsPerUniverse, colorOrder, reverse },
+    [zoneId]: { startUniverse, pixelCount, channelsPerPixel, pixelsPerUniverse, colorOrder, gamma, reverse },
   };
   const temporary = `${LOCAL_FILE}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(file, null, 2)}\n`);
