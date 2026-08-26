@@ -1,5 +1,5 @@
 import { controller, controllerTargets, zones } from "./config.js";
-import { rgbChannelFrame, sendRepeatedArtDmx, solidColorFrame } from "./artnet.js";
+import { closeArtNet, rgbChannelFrame, sendRepeatedArtDmx, solidColorFrame } from "./artnet.js";
 
 const zone = zones.entrance;
 const targets = controllerTargets();
@@ -47,4 +47,9 @@ try {
 } catch (error) {
   console.error(`Diagnostic failed: ${error.message}`);
   process.exitCode = 1;
+} finally {
+  // Nothing keeps refreshing these frames, so the controller returns to its
+  // built-in program shortly after the script ends. Run `npm start` for output
+  // that is held on air.
+  await closeArtNet();
 }

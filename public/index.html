@@ -15,6 +15,7 @@
     .actions { display: flex; gap: 12px; margin-top: 24px; } button { border: 0; border-radius: 9px; padding: 12px 16px; cursor: pointer; font-weight: 700; }
     #apply { background: #7c9cff; color: #071126; flex: 1; } #off { background: #303a59; color: #eef2ff; }
     #status { min-height: 22px; margin: 18px 0 0; font-size: .9rem; } .error { color: #ff9e9e; } .success { color: #9af0ba; }
+    #hold { margin: 10px 0 0; font-size: .8rem; color: #8d9ac4; }
   </style>
 </head>
 <body>
@@ -28,14 +29,29 @@
     <div class="actions"><button id="channel-test">Test RGB channels · U1</button><button id="pixel-test">Test UCS5603 pixels</button></div>
     <div class="actions"><button id="zero-based-test">Test RGB channels · wire U0</button></div>
     <p id="status" aria-live="polite"></p>
+    <p id="hold"></p>
   </main>
   <script>
     const zone = document.querySelector('#zone');
     const colour = document.querySelector('#colour');
     const brightness = document.querySelector('#brightness');
+    const brightnessValue = document.querySelector('#brightness-value');
     const status = document.querySelector('#status');
-    brightness.addEventListener('input', () => document.querySelector('#brightness-value').value = `${brightness.value}%`);
+    const hold = document.querySelector('#hold');
+    let current = {};
+    let refreshHz = 0;
+    brightness.addEventListener('input', () => brightnessValue.value = `${brightness.value}%`);
     const show = (message, kind = '') => { status.textContent = message; status.className = kind; };
+    const hex = ({ r, g, b }) => '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
+    const showHold = (text) => { hold.textContent = text; };
+    function loadZoneState(id) {
+      const saved = current[id];
+      if (!saved) return;
+      colour.value = hex(saved);
+      brightness.value = saved.brightness;
+      brightnessValue.value = `${saved.brightness}%`;
+    }
+    zone.addEventListener('change', () => loadZoneState(zone.value));
     async function request(path, body) {
       const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
       const result = await response.json();
@@ -43,27 +59,38 @@
       return result;
     }
     document.querySelector('#apply').addEventListener('click', async () => {
-      const hex = colour.value.slice(1); const value = parseInt(hex, 16);
-      try { const r = await request(`/api/zones/${zone.value}/color`, { r: value >> 16, g: (value >> 8) & 255, b: value & 255, brightness: +brightness.value }); show(`Sent to ${r.controller}, wire universe ${r.wireUniverse}.`, 'success'); }
-      catch (error) { show(error.message, 'error'); }
+      const value = parseInt(colour.value.slice(1), 16);
+      const settings = { r: value >> 16, g: (value >> 8) & 255, b: value & 255, brightness: +brightness.value };
+      try {
+        const r = await request(`/api/zones/${zone.value}/color`, settings);
+        current[zone.value] = settings;
+        show(`Applied on ${r.controller}, wire universe ${r.wireUniverse}.`, 'success');
+        showHold(`Held on air at ${r.refreshHz} Hz — the controller keeps this colour until you change it.`);
+      } catch (error) { show(error.message, 'error'); }
     });
     document.querySelector('#off').addEventListener('click', async () => {
-      try { const r = await request(`/api/zones/${zone.value}/off`); show(`Turned off ${r.zone}.`, 'success'); }
+      try {
+        const r = await request(`/api/zones/${zone.value}/off`);
+        current[zone.value] = { r: 0, g: 0, b: 0, brightness: 0 };
+        show(`Turned off ${r.zone}.`, 'success');
+        showHold(`Blackout held on air at ${r.refreshHz} Hz.`);
+      } catch (error) { show(error.message, 'error'); }
+    });
+    const runTest = (button, path, message) => document.querySelector(button).addEventListener('click', async () => {
+      try { show(message); const r = await request(`/api/zones/${zone.value}/${path}`); show(`Test completed on wire universe ${r.wireUniverse}; the last applied colour is back on air.`, 'success'); }
       catch (error) { show(error.message, 'error'); }
     });
-    document.querySelector('#channel-test').addEventListener('click', async () => {
-      try { show('Testing channels 1–3 on wire universe 1…'); const r = await request(`/api/zones/${zone.value}/channel-test`); show(`RGB channel test completed on wire universe ${r.wireUniverse}.`, 'success'); }
-      catch (error) { show(error.message, 'error'); }
-    });
-    document.querySelector('#pixel-test').addEventListener('click', async () => {
-      try { show('Testing UCS5603 pixel-frame output…'); const r = await request(`/api/zones/${zone.value}/pixel-test`); show(`Pixel test completed on wire universe ${r.wireUniverse}.`, 'success'); }
-      catch (error) { show(error.message, 'error'); }
-    });
-    document.querySelector('#zero-based-test').addEventListener('click', async () => {
-      try { show('Testing channels 1–3 on wire universe 0…'); const r = await request(`/api/zones/${zone.value}/zero-based-channel-test`); show(`Zero-based RGB channel test completed on wire universe ${r.wireUniverse}.`, 'success'); }
-      catch (error) { show(error.message, 'error'); }
-    });
-    fetch('/api/zones').then(r => r.json()).then(data => { document.querySelector('#controller').textContent = `Controller: ${data.controller} · Art-Net U${data.zones.entrance.universe} · UCS5603 / 485`; Object.entries(data.zones).forEach(([id, value]) => zone.add(new Option(value.name, id))); }).catch(() => show('Could not load controller configuration.', 'error'));
+    runTest('#channel-test', 'channel-test', 'Testing channels 1–3 on wire universe 1…');
+    runTest('#pixel-test', 'pixel-test', 'Testing UCS5603 pixel-frame output…');
+    runTest('#zero-based-test', 'zero-based-channel-test', 'Testing channels 1–3 on wire universe 0…');
+    fetch('/api/zones').then(r => r.json()).then(data => {
+      current = data.current ?? {};
+      refreshHz = data.refreshHz;
+      document.querySelector('#controller').textContent = `Controller: ${data.controller} · Art-Net U${data.zones.entrance.universe} · UCS5603 / 485`;
+      Object.entries(data.zones).forEach(([id, value]) => zone.add(new Option(value.name, id)));
+      loadZoneState(zone.value);
+      if (data.holding?.length) showHold(`Output held on air at ${refreshHz} Hz.`);
+    }).catch(() => show('Could not load controller configuration.', 'error'));
   </script>
 </body>
 </html>

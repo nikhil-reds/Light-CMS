@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
-    "check": "node --check src/server.js && node --check src/artnet.js && node --check src/config.js && node --check src/discover.js && node --check src/diagnose.js",
+    "check": "node --check src/server.js && node --check src/artnet.js && node --check src/config.js && node --check src/discover.js && node --check src/diagnose.js && node --check src/stream.js && node --check src/state.js",
     "discover": "node src/discover.js",
     "diagnose": "node src/diagnose.js"
   }

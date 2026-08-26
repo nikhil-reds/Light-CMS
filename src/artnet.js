@@ -2,30 +2,63 @@ import dgram from "node:dgram";
 
 const ART_NET_PORT = 6454;
 
-function sendPacket(hosts, packet) {
-  const socket = dgram.createSocket("udp4");
-  return new Promise((resolve, reject) => {
-    socket.bind(0, () => {
-      socket.setBroadcast(true);
-      let outstanding = hosts.length;
-      let failure;
-      for (const host of hosts) {
-        socket.send(packet, ART_NET_PORT, host, (error) => {
-          if (error) failure ??= error;
-          outstanding -= 1;
-          if (outstanding === 0) {
-            socket.close();
-            if (failure) reject(failure);
-            else resolve();
-          }
-        });
-      }
-    });
-    socket.once("error", (error) => {
-      socket.close();
+// One long-lived socket. Re-creating a socket per packet is fine for a few
+// one-shot bursts, but the output stream sends tens of packets per second.
+let socketPromise;
+let activeSocket;
+
+function getSocket() {
+  socketPromise ??= new Promise((resolve, reject) => {
+    const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
+    const onBindError = (error) => {
+      socketPromise = undefined;
       reject(error);
+    };
+    socket.once("error", onBindError);
+    socket.bind(0, () => {
+      socket.off("error", onBindError);
+      socket.setBroadcast(true);
+      // Never hold the process open just because the sender exists; the HTTP
+      // server and the output timer decide the lifetime instead.
+      socket.unref();
+      socket.on("error", () => {
+        // Drop the cached socket so the next send rebuilds it. Per-send errors
+        // are still reported through the send callback.
+        if (activeSocket === socket) {
+          socketPromise = undefined;
+          activeSocket = undefined;
+        }
+        try { socket.close(); } catch { /* already closed */ }
+      });
+      activeSocket = socket;
+      resolve(socket);
     });
   });
+  return socketPromise;
+}
+
+/** Release the shared socket, e.g. before a short-lived script exits. */
+export async function closeArtNet() {
+  const pending = socketPromise;
+  socketPromise = undefined;
+  activeSocket = undefined;
+  if (!pending) return;
+  try {
+    const socket = await pending;
+    socket.close();
+  } catch { /* nothing to close */ }
+}
+
+async function sendPacket(hosts, packet) {
+  const socket = await getSocket();
+  await Promise.all(
+    hosts.map(
+      (host) =>
+        new Promise((resolve, reject) => {
+          socket.send(packet, ART_NET_PORT, host, (error) => (error ? reject(error) : resolve()));
+        })
+    )
+  );
 }
 
 /** Construct and send an ArtDMX packet for one Art-Net universe. */

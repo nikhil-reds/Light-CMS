@@ -1,3 +1,5 @@
 node_modules/
 # Machine-specific controller address; recreate with `npm run discover`.
 controller.local.json
+# Last applied colours, restored on start.
+state.local.json

@@ -1,11 +1,18 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { controller, controllerTargets, zones } from "./config.js";
-import { rgbChannelFrame, sendRepeatedArtDmx, solidColorFrame } from "./artnet.js";
+import { rgbChannelFrame, solidColorFrame } from "./artnet.js";
+import { ArtNetStream } from "./stream.js";
+import { loadState, saveState } from "./state.js";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const page = await readFile(new URL("../public/index.html", import.meta.url));
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+// Every frame written here keeps being retransmitted, which is what stops the
+// ZQ817SA from reverting to the built-in red its front panel selects.
+const stream = new ArtNetStream(controllerTargets);
+const state = loadState();
 
 function respond(response, status, body, type = "application/json") {
   response.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store" });
@@ -33,35 +40,46 @@ function number(value, name, min, max) {
   return Math.round(value);
 }
 
-async function writeZone(zoneId, settings) {
-  const zone = zones[zoneId];
-  if (!zone) throw new Error("Unknown zone.");
-  const rgb = {
-    r: number(settings.r, "r", 0, 255),
-    g: number(settings.g, "g", 0, 255),
-    b: number(settings.b, "b", 0, 255),
-  };
-  const brightness = number(settings.brightness, "brightness", 0, 100);
-  const wireUniverse = zone.universe + zone.wireUniverseOffset;
-  const data = solidColorFrame(zone, rgb, brightness);
-  await sendRepeatedArtDmx({ hosts: controllerTargets(), universe: wireUniverse, physical: zone.physicalPort, data });
-  return { zone: zoneId, displayUniverse: zone.universe, wireUniverse, rgb, brightness };
-}
-
 function getZone(zoneId) {
   const zone = zones[zoneId];
   if (!zone) throw new Error("Unknown zone.");
   return zone;
 }
 
+const wireUniverseOf = (zone) => zone.universe + zone.wireUniverseOffset;
+
+/** Put a zone's colour on air and hold it there until it is changed again. */
+async function writeZone(zoneId, settings, { remember = true } = {}) {
+  const zone = getZone(zoneId);
+  const rgb = {
+    r: number(settings.r, "r", 0, 255),
+    g: number(settings.g, "g", 0, 255),
+    b: number(settings.b, "b", 0, 255),
+  };
+  const brightness = number(settings.brightness, "brightness", 0, 100);
+  const wireUniverse = wireUniverseOf(zone);
+  await stream.set({
+    universe: wireUniverse,
+    physical: zone.physicalPort,
+    data: solidColorFrame(zone, rgb, brightness),
+    label: zoneId,
+  });
+  if (remember) {
+    state[zoneId] = { ...rgb, brightness };
+    saveState(state);
+  }
+  return { zone: zoneId, displayUniverse: zone.universe, wireUniverse, rgb, brightness, holding: true, refreshHz: stream.refreshHz };
+}
+
 async function runRgbDiagnostic(zoneId, createFrame, wireUniverse) {
   const zone = getZone(zoneId);
-  const targets = controllerTargets();
   for (const rgb of [{ r: 255, g: 0, b: 0 }, { r: 0, g: 255, b: 0 }, { r: 0, g: 0, b: 255 }]) {
-    await sendRepeatedArtDmx({ hosts: targets, universe: wireUniverse, physical: zone.physicalPort, data: createFrame(zone, rgb), repeats: 25, interval: 40 });
-    await sleep(1000);
+    await stream.set({ universe: wireUniverse, physical: zone.physicalPort, data: createFrame(zone, rgb), label: `${zoneId}:test` });
+    await sleep(1500);
   }
-  await sendRepeatedArtDmx({ hosts: targets, universe: wireUniverse, physical: zone.physicalPort, data: createFrame(zone, { r: 0, g: 0, b: 0 }), repeats: 5, interval: 40 });
+  // A test must not leave a stray universe streaming next to the live one.
+  stream.clear({ universe: wireUniverse, physical: zone.physicalPort });
+  await restoreZone(zoneId);
   return { zone: zoneId, displayUniverse: zone.universe, wireUniverse };
 }
 
@@ -72,8 +90,13 @@ async function runChannelTest(zoneId, zeroBased) {
 }
 
 async function runPixelTest(zoneId) {
-  const zone = getZone(zoneId);
-  return runRgbDiagnostic(zoneId, (profile, rgb) => solidColorFrame(profile, rgb, 100), zone.universe + zone.wireUniverseOffset);
+  return runRgbDiagnostic(zoneId, (profile, rgb) => solidColorFrame(profile, rgb, 100), wireUniverseOf(getZone(zoneId)));
+}
+
+/** Re-apply a zone's remembered colour, defaulting to blackout. */
+async function restoreZone(zoneId) {
+  const saved = state[zoneId] ?? { r: 0, g: 0, b: 0, brightness: 0 };
+  return writeZone(zoneId, saved, { remember: false });
 }
 
 const server = http.createServer(async (request, response) => {
@@ -81,7 +104,13 @@ const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, `http://${request.headers.host}`);
     if (request.method === "GET" && url.pathname === "/") return respond(response, 200, page, "text/html");
     if (request.method === "GET" && url.pathname === "/api/zones") {
-      return respond(response, 200, { controller: controller.host, zones });
+      return respond(response, 200, {
+        controller: controller.host,
+        zones,
+        refreshHz: stream.refreshHz,
+        holding: stream.holding,
+        current: state,
+      });
     }
     const match = url.pathname.match(/^\/api\/zones\/([a-z0-9_-]+)\/(color|off|pixel-test|channel-test|zero-based-channel-test)$/i);
     if (request.method === "POST" && match) {
@@ -103,4 +132,25 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
-server.listen(PORT, () => console.log(`LED controller running at http://localhost:${PORT}`));
+server.listen(PORT, async () => {
+  console.log(`LED controller running at http://localhost:${PORT}`);
+  console.log(`Holding Art-Net output at ${stream.refreshHz} Hz so the controller never falls back to its built-in program.`);
+  for (const zoneId of Object.keys(state)) {
+    if (!zones[zoneId]) continue;
+    try {
+      const restored = await restoreZone(zoneId);
+      console.log(`Restored ${zoneId}: rgb(${restored.rgb.r}, ${restored.rgb.g}, ${restored.rgb.b}) at ${restored.brightness}%.`);
+    } catch (error) {
+      console.warn(`Could not restore ${zoneId}: ${error.message}`);
+    }
+  }
+});
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    stream.stop();
+    server.close(() => process.exit(0));
+    // The controller resumes its standalone program once the stream stops.
+    setTimeout(() => process.exit(0), 500).unref();
+  });
+}

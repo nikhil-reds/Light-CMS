@@ -14,3 +14,22 @@ This small local dashboard sends colour commands to a ZQ817SA through Art-Net.
 4. Run `npm start` and open `http://localhost:3000`.
 
 The included profile is `UCS5603` / `485`, PORT1, universe `1`. No packages are required; it uses only Node.js built-in modules. The dashboard provides three diagnostics: an RGB channel test on wire universe 1, a UCS5603 pixel-frame test, and a zero-based RGB channel test on wire universe 0. Each sends red, green, then blue and turns the output off. It sends Art-Net both directly to the controller and to the local broadcast address.
+
+## Why the strip used to snap back to red
+
+The ZQ817SA treats Art-Net as a live feed. When the packets stop, it decides the
+console is gone and resumes the built-in program the front-panel button selects —
+which is why a colour applied by a short burst faded back to red after a second
+or two. The bridge now behaves like a real console: `src/stream.js` holds the
+last frame for every zone and retransmits it continuously (30 Hz by default, set
+`ARTNET_REFRESH_HZ` to change it), so the colour you apply stays until you apply
+another one or press **Turn off**.
+
+Two consequences worth knowing:
+
+- Applied colours are remembered in `state.local.json` (git-ignored) and put back
+  on air when the server starts, so a restart does not hand the strip back to the
+  hardware default.
+- The output only lives as long as `npm start` does. Stop the server and the
+  controller returns to its own program after a moment. `npm run diagnose` is a
+  one-shot script and behaves the same way by design.
