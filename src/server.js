@@ -1,11 +1,18 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { controller, zones } from "./config.js";
-import { sendRepeatedArtDmx, solidColorFrame } from "./artnet.js";
+import { rgbChannelFrame, sendRepeatedArtDmx, solidColorFrame } from "./artnet.js";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const page = await readFile(new URL("../public/index.html", import.meta.url));
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+function controllerTargets() {
+  if (!controller.host || !controller.broadcast) {
+    throw new Error("Controller network is not configured. Set CONTROLLER_HOST and ARTNET_BROADCAST to the ZQ817SA's actual LAN addresses.");
+  }
+  return [controller.host, controller.broadcast];
+}
 
 function respond(response, status, body, type = "application/json") {
   response.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store" });
@@ -42,29 +49,38 @@ async function writeZone(zoneId, settings) {
     b: number(settings.b, "b", 0, 255),
   };
   const brightness = number(settings.brightness, "brightness", 0, 100);
+  const wireUniverse = zone.universe + zone.wireUniverseOffset;
   const data = solidColorFrame(zone, rgb, brightness);
-  await sendRepeatedArtDmx({ hosts: [controller.host, controller.broadcast], universe: zone.universe, data });
-  return { zone: zoneId, universe: zone.universe, rgb, brightness };
+  await sendRepeatedArtDmx({ hosts: controllerTargets(), universe: wireUniverse, physical: zone.physicalPort, data });
+  return { zone: zoneId, displayUniverse: zone.universe, wireUniverse, rgb, brightness };
 }
 
-async function runColorTest(zoneId) {
+function getZone(zoneId) {
+  const zone = zones[zoneId];
+  if (!zone) throw new Error("Unknown zone.");
+  return zone;
+}
+
+async function runRgbDiagnostic(zoneId, createFrame, wireUniverse) {
+  const zone = getZone(zoneId);
+  const targets = controllerTargets();
   for (const rgb of [{ r: 255, g: 0, b: 0 }, { r: 0, g: 255, b: 0 }, { r: 0, g: 0, b: 255 }]) {
-    await writeZone(zoneId, { ...rgb, brightness: 100 });
+    await sendRepeatedArtDmx({ hosts: targets, universe: wireUniverse, physical: zone.physicalPort, data: createFrame(zone, rgb), repeats: 25, interval: 40 });
     await sleep(1000);
   }
-  await writeZone(zoneId, { r: 0, g: 0, b: 0, brightness: 0 });
+  await sendRepeatedArtDmx({ hosts: targets, universe: wireUniverse, physical: zone.physicalPort, data: createFrame(zone, { r: 0, g: 0, b: 0 }), repeats: 5, interval: 40 });
+  return { zone: zoneId, displayUniverse: zone.universe, wireUniverse };
 }
 
-async function runUniverseScan() {
-  const testZone = { pixelCount: 170, colorOrder: "RGB" };
-  const targets = [controller.host, controller.broadcast];
-  for (const rgb of [{ r: 255, g: 0, b: 0 }, { r: 0, g: 255, b: 0 }, { r: 0, g: 0, b: 255 }]) {
-    const data = solidColorFrame(testZone, rgb, 100);
-    await Promise.all([...Array(32).keys()].map((universe) => sendRepeatedArtDmx({ hosts: targets, universe, data, repeats: 3, interval: 30 })));
-    await sleep(1200);
-  }
-  const off = solidColorFrame(testZone, { r: 0, g: 0, b: 0 }, 0);
-  await Promise.all([...Array(32).keys()].map((universe) => sendRepeatedArtDmx({ hosts: targets, universe, data: off, repeats: 3, interval: 30 })));
+async function runChannelTest(zoneId, zeroBased) {
+  const zone = getZone(zoneId);
+  const wireUniverse = zone.universe + (zeroBased ? -1 : zone.wireUniverseOffset);
+  return runRgbDiagnostic(zoneId, (profile, rgb) => rgbChannelFrame(profile, rgb, 100), wireUniverse);
+}
+
+async function runPixelTest(zoneId) {
+  const zone = getZone(zoneId);
+  return runRgbDiagnostic(zoneId, (profile, rgb) => solidColorFrame(profile, rgb, 100), zone.universe + zone.wireUniverseOffset);
 }
 
 const server = http.createServer(async (request, response) => {
@@ -74,17 +90,17 @@ const server = http.createServer(async (request, response) => {
     if (request.method === "GET" && url.pathname === "/api/zones") {
       return respond(response, 200, { controller: controller.host, zones });
     }
-    if (request.method === "POST" && url.pathname === "/api/scan-universes") {
-      await runUniverseScan();
-      return respond(response, 200, { ok: true, controller: controller.host, universes: "0-31" });
-    }
-    const match = url.pathname.match(/^\/api\/zones\/([a-z0-9_-]+)\/(color|off|test)$/i);
+    const match = url.pathname.match(/^\/api\/zones\/([a-z0-9_-]+)\/(color|off|pixel-test|channel-test|zero-based-channel-test)$/i);
     if (request.method === "POST" && match) {
       const [, zoneId, action] = match;
       const result = action === "off"
         ? await writeZone(zoneId, { r: 0, g: 0, b: 0, brightness: 0 })
-        : action === "test"
-          ? (await runColorTest(zoneId), { zone: zoneId, universe: zones[zoneId]?.universe })
+        : action === "pixel-test"
+          ? await runPixelTest(zoneId)
+          : action === "channel-test"
+            ? await runChannelTest(zoneId, false)
+            : action === "zero-based-channel-test"
+              ? await runChannelTest(zoneId, true)
           : await writeZone(zoneId, await readJson(request));
       return respond(response, 200, { ok: true, controller: controller.host, ...result });
     }

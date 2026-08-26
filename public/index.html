@@ -24,8 +24,9 @@
     <label>Zone <select id="zone"></select></label>
     <label>Colour <input id="colour" type="color" value="#ff2800"></label>
     <label>Brightness <span class="range-line"><input id="brightness" type="range" min="0" max="100" value="80"><output id="brightness-value">80%</output></span></label>
-    <div class="actions"><button id="apply">Apply colour</button><button id="test">RGB test</button><button id="off">Turn off</button></div>
-    <div class="actions"><button id="scan">Test universes 0–31</button></div>
+    <div class="actions"><button id="apply">Apply colour</button><button id="off">Turn off</button></div>
+    <div class="actions"><button id="channel-test">Test RGB channels · U1</button><button id="pixel-test">Test UCS5603 pixels</button></div>
+    <div class="actions"><button id="zero-based-test">Test RGB channels · wire U0</button></div>
     <p id="status" aria-live="polite"></p>
   </main>
   <script>
@@ -43,22 +44,26 @@
     }
     document.querySelector('#apply').addEventListener('click', async () => {
       const hex = colour.value.slice(1); const value = parseInt(hex, 16);
-      try { const r = await request(`/api/zones/${zone.value}/color`, { r: value >> 16, g: (value >> 8) & 255, b: value & 255, brightness: +brightness.value }); show(`Sent to ${r.controller}, universe ${r.universe}.`, 'success'); }
+      try { const r = await request(`/api/zones/${zone.value}/color`, { r: value >> 16, g: (value >> 8) & 255, b: value & 255, brightness: +brightness.value }); show(`Sent to ${r.controller}, wire universe ${r.wireUniverse}.`, 'success'); }
       catch (error) { show(error.message, 'error'); }
     });
     document.querySelector('#off').addEventListener('click', async () => {
       try { const r = await request(`/api/zones/${zone.value}/off`); show(`Turned off ${r.zone}.`, 'success'); }
       catch (error) { show(error.message, 'error'); }
     });
-    document.querySelector('#test').addEventListener('click', async () => {
-      try { show('Running red, green, blue output test…'); const r = await request(`/api/zones/${zone.value}/test`); show(`RGB test sent to universe ${r.universe}.`, 'success'); }
+    document.querySelector('#channel-test').addEventListener('click', async () => {
+      try { show('Testing channels 1–3 on wire universe 1…'); const r = await request(`/api/zones/${zone.value}/channel-test`); show(`RGB channel test completed on wire universe ${r.wireUniverse}.`, 'success'); }
       catch (error) { show(error.message, 'error'); }
     });
-    document.querySelector('#scan').addEventListener('click', async () => {
-      try { show('Testing universes 0–31. Watch the connected strip…'); const r = await request('/api/scan-universes', {}); show(`Universe scan ${r.universes} completed.`, 'success'); }
+    document.querySelector('#pixel-test').addEventListener('click', async () => {
+      try { show('Testing UCS5603 pixel-frame output…'); const r = await request(`/api/zones/${zone.value}/pixel-test`); show(`Pixel test completed on wire universe ${r.wireUniverse}.`, 'success'); }
       catch (error) { show(error.message, 'error'); }
     });
-    fetch('/api/zones').then(r => r.json()).then(data => { document.querySelector('#controller').textContent = `Controller: ${data.controller}`; Object.entries(data.zones).forEach(([id, value]) => zone.add(new Option(value.name, id))); }).catch(() => show('Could not load controller configuration.', 'error'));
+    document.querySelector('#zero-based-test').addEventListener('click', async () => {
+      try { show('Testing channels 1–3 on wire universe 0…'); const r = await request(`/api/zones/${zone.value}/zero-based-channel-test`); show(`Zero-based RGB channel test completed on wire universe ${r.wireUniverse}.`, 'success'); }
+      catch (error) { show(error.message, 'error'); }
+    });
+    fetch('/api/zones').then(r => r.json()).then(data => { document.querySelector('#controller').textContent = `Controller: ${data.controller} · Art-Net U${data.zones.entrance.universe} · UCS5603 / 485`; Object.entries(data.zones).forEach(([id, value]) => zone.add(new Option(value.name, id))); }).catch(() => show('Could not load controller configuration.', 'error'));
   </script>
 </body>
 </html>
