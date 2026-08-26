@@ -1,11 +1,8 @@
-import { controller, zones } from "./config.js";
+import { controller, controllerTargets, zones } from "./config.js";
 import { rgbChannelFrame, sendRepeatedArtDmx, solidColorFrame } from "./artnet.js";
 
 const zone = zones.entrance;
-if (!controller.host || !controller.broadcast) {
-  throw new Error("Set CONTROLLER_HOST and ARTNET_BROADCAST to the ZQ817SA's actual LAN addresses before running a diagnostic.");
-}
-const targets = [controller.host, controller.broadcast];
+const targets = controllerTargets();
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const colors = [
   { name: "red", rgb: { r: 255, g: 0, b: 0 } },

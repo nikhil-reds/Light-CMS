@@ -1,18 +1,11 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
-import { controller, zones } from "./config.js";
+import { controller, controllerTargets, zones } from "./config.js";
 import { rgbChannelFrame, sendRepeatedArtDmx, solidColorFrame } from "./artnet.js";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const page = await readFile(new URL("../public/index.html", import.meta.url));
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
-function controllerTargets() {
-  if (!controller.host || !controller.broadcast) {
-    throw new Error("Controller network is not configured. Set CONTROLLER_HOST and ARTNET_BROADCAST to the ZQ817SA's actual LAN addresses.");
-  }
-  return [controller.host, controller.broadcast];
-}
 
 function respond(response, status, body, type = "application/json") {
   response.writeHead(status, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store" });

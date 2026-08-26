@@ -1,0 +1,3 @@
+node_modules/
+# Machine-specific controller address; recreate with `npm run discover`.
+controller.local.json
