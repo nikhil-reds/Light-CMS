@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LED Control</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, system-ui, sans-serif; background: #0b1020; color: #eef2ff; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
+    main { width: min(420px, calc(100% - 32px)); background: #151c33; border: 1px solid #2c385d; border-radius: 16px; padding: 24px; box-shadow: 0 24px 70px #0006; }
+    h1 { margin: 0 0 6px; font-size: 1.5rem; } p { color: #b7c2e5; margin-top: 0; }
+    label { display: grid; gap: 8px; margin: 18px 0; font-weight: 600; } input, select, button { font: inherit; }
+    select, input[type="color"] { min-height: 44px; border-radius: 9px; border: 1px solid #43527f; background: #0d1428; color: inherit; padding: 6px; }
+    input[type="color"] { width: 100%; } .range-line { display: flex; align-items: center; gap: 12px; } input[type="range"] { flex: 1; }
+    .actions { display: flex; gap: 12px; margin-top: 24px; } button { border: 0; border-radius: 9px; padding: 12px 16px; cursor: pointer; font-weight: 700; }
+    #apply { background: #7c9cff; color: #071126; flex: 1; } #off { background: #303a59; color: #eef2ff; }
+    #status { min-height: 22px; margin: 18px 0 0; font-size: .9rem; } .error { color: #ff9e9e; } .success { color: #9af0ba; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>LED Control</h1>
+    <p id="controller">Loading controller configuration…</p>
+    <label>Zone <select id="zone"></select></label>
+    <label>Colour <input id="colour" type="color" value="#ff2800"></label>
+    <label>Brightness <span class="range-line"><input id="brightness" type="range" min="0" max="100" value="80"><output id="brightness-value">80%</output></span></label>
+    <div class="actions"><button id="apply">Apply colour</button><button id="test">RGB test</button><button id="off">Turn off</button></div>
+    <div class="actions"><button id="scan">Test universes 0–31</button></div>
+    <p id="status" aria-live="polite"></p>
+  </main>
+  <script>
+    const zone = document.querySelector('#zone');
+    const colour = document.querySelector('#colour');
+    const brightness = document.querySelector('#brightness');
+    const status = document.querySelector('#status');
+    brightness.addEventListener('input', () => document.querySelector('#brightness-value').value = `${brightness.value}%`);
+    const show = (message, kind = '') => { status.textContent = message; status.className = kind; };
+    async function request(path, body) {
+      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Request failed');
+      return result;
+    }
+    document.querySelector('#apply').addEventListener('click', async () => {
+      const hex = colour.value.slice(1); const value = parseInt(hex, 16);
+      try { const r = await request(`/api/zones/${zone.value}/color`, { r: value >> 16, g: (value >> 8) & 255, b: value & 255, brightness: +brightness.value }); show(`Sent to ${r.controller}, universe ${r.universe}.`, 'success'); }
+      catch (error) { show(error.message, 'error'); }
+    });
+    document.querySelector('#off').addEventListener('click', async () => {
+      try { const r = await request(`/api/zones/${zone.value}/off`); show(`Turned off ${r.zone}.`, 'success'); }
+      catch (error) { show(error.message, 'error'); }
+    });
+    document.querySelector('#test').addEventListener('click', async () => {
+      try { show('Running red, green, blue output test…'); const r = await request(`/api/zones/${zone.value}/test`); show(`RGB test sent to universe ${r.universe}.`, 'success'); }
+      catch (error) { show(error.message, 'error'); }
+    });
+    document.querySelector('#scan').addEventListener('click', async () => {
+      try { show('Testing universes 0–31. Watch the connected strip…'); const r = await request('/api/scan-universes', {}); show(`Universe scan ${r.universes} completed.`, 'success'); }
+      catch (error) { show(error.message, 'error'); }
+    });
+    fetch('/api/zones').then(r => r.json()).then(data => { document.querySelector('#controller').textContent = `Controller: ${data.controller}`; Object.entries(data.zones).forEach(([id, value]) => zone.add(new Option(value.name, id))); }).catch(() => show('Could not load controller configuration.', 'error'));
+  </script>
+</body>
+</html>
