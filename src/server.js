@@ -1,6 +1,6 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
-import { controller, controllerTargets, geometryOf, saveZoneOverrides, targetMode, updateZone, universesOf, zones } from "./config.js";
+import { controller, controllerTargets, geometryOf, saveZoneOverrides, setControllerHost, targetMode, updateZone, universesOf, zones } from "./config.js";
 import { buildUniverseFrames, channelBlockFrame, solidColorFrames } from "./artnet.js";
 import { ArtNetStream } from "./stream.js";
 import { loadState, saveState } from "./state.js";
@@ -307,6 +307,15 @@ const server = http.createServer(async (request, response) => {
         lastError: stream.lastError?.message ?? null,
         current: state,
       });
+    }
+    // A controller that moved to a new address should not need a code edit:
+    // the stream resolves its targets every refresh, so this takes effect on
+    // the next frame and is written back to controller.local.json.
+    if (request.method === "POST" && url.pathname === "/api/controller") {
+      const body = await readJson(request);
+      const result = setControllerHost(body.host, body.broadcast);
+      console.log(`Controller address set to ${result.host} (targets: ${result.targets.join(", ")}).`);
+      return respond(response, 200, { ok: true, mode: targetMode, ...result });
     }
     const match = url.pathname.match(/^\/api\/zones\/([a-z0-9_-]+)\/([a-z-]+)$/i);
     if (request.method === "POST" && match) {
