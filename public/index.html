@@ -77,6 +77,13 @@
       font: inherit; background: var(--raised); color: var(--text); border: 1px solid var(--line);
       border-radius: 8px; padding: 9px 10px; min-height: 40px; width: 100%; box-shadow: var(--shadow);
     }
+    .host-row { display: flex; gap: 10px; align-items: end; margin-top: 10px; }
+    .host-row label { flex: 1; }
+    .host-row button {
+      background: var(--text); color: var(--bg); border: 1px solid var(--text); border-radius: 8px;
+      padding: 0 22px; min-height: 40px; font: inherit; font-weight: 700; cursor: pointer; box-shadow: var(--shadow);
+    }
+    .host-row button:active { transform: translateY(1px); box-shadow: 0 1px 0 #0006; }
     .row { display: flex; flex-wrap: wrap; gap: 10px; }
     .row button {
       flex: 1 1 190px; background: var(--raised); color: var(--text); border: 1px solid var(--line);
@@ -163,6 +170,18 @@
     </div>
     <div class="modal-body">
       <div>
+        <h3>Controller</h3>
+        <div class="host-row">
+          <label>Host IP
+            <input id="host" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
+                   placeholder="192.168.1.108" list="recent-hosts">
+          </label>
+          <button id="apply-host" class="primary">Apply</button>
+        </div>
+        <datalist id="recent-hosts"></datalist>
+        <p class="hint" id="controller-summary" style="margin-top:10px"></p>
+      </div>
+      <div>
         <h3>Strip mapping</h3>
         <div class="grid" style="margin-top:10px">
           <label>Start universe <select id="startUniverse"></select></label>
@@ -205,6 +224,24 @@
       { name: 'Lime', r: 225, g: 255, b: 0 },
     ];
     const MAPPING_FIELDS = ['startUniverse', 'pixelCount', 'channelsPerPixel', 'pixelsPerUniverse', 'colorOrder', 'gamma'];
+    // Everything the dashboard remembers lives under one key, rewritten in
+    // place, so changing a value updates the previous record instead of piling
+    // up new ones. Wrapped because storage throws in private windows.
+    const STORE_KEY = 'led-control/v1';
+    const readStore = () => {
+      try { return JSON.parse(localStorage.getItem(STORE_KEY)) ?? {}; } catch { return {}; }
+    };
+    const writeStore = (patch) => {
+      try { localStorage.setItem(STORE_KEY, JSON.stringify({ ...readStore(), ...patch })); } catch { /* storage unavailable */ }
+      return patch;
+    };
+    /** Most recent first, no duplicates — re-applying a host moves it up. */
+    const rememberHost = (host) => {
+      const recentHosts = [host, ...(readStore().recentHosts ?? []).filter((entry) => entry !== host)].slice(0, 6);
+      writeStore({ host, recentHosts, savedAt: new Date().toISOString() });
+      return recentHosts;
+    };
+
     const zone = el('zone');
     let zonesById = {};
     let saved = {};
@@ -259,6 +296,7 @@
       try {
         const result = await request(`/api/zones/${zone.value}/color`, { ...preset, brightness });
         saved[zone.value] = { r: preset.r, g: preset.g, b: preset.b, brightness };
+        writeStore({ ui: { selected, brightness } });
         updateMeta();
         toast(`${preset.name} at ${brightness}% — held on universes ${result.universes.join(', ')}.`, 'success');
       } catch (error) { toast(error.message, 'error'); }
@@ -282,6 +320,36 @@
     };
     el('up').addEventListener('click', () => step(10));
     el('down').addEventListener('click', () => step(-10));
+
+    // ---- controller address -----------------------------------------------
+    function renderRecentHosts(hosts) {
+      el('recent-hosts').innerHTML = '';
+      for (const host of hosts ?? []) el('recent-hosts').append(new Option(host));
+    }
+
+    function describeController({ host, broadcast, targets, mode, reachable }) {
+      el('controller-summary').textContent =
+        `Sending ${mode ?? ''} to ${targets.join(', ')}${broadcast ? ` · broadcast ${broadcast}` : ''}` +
+        (reachable === false ? ' · no local interface can reach this address' : '');
+    }
+
+    async function applyHost() {
+      const host = el('host').value.trim();
+      try {
+        const result = await request('/api/controller', { host });
+        renderRecentHosts(rememberHost(result.host));
+        describeController(result);
+        updateMeta(`· ${result.mode} ${result.targets.join(', ')}`);
+        toast(
+          result.reachable
+            ? `Controller set to ${result.host} — streaming there from the next frame.`
+            : `Controller set to ${result.host}, but no local interface is on that subnet.`,
+          result.reachable ? 'success' : 'error'
+        );
+      } catch (error) { toast(error.message, 'error'); }
+    }
+    el('apply-host').addEventListener('click', applyHost);
+    el('host').addEventListener('keydown', (event) => { if (event.key === 'Enter') applyHost(); });
 
     // ---- settings modal ---------------------------------------------------
     el('settings').addEventListener('click', () => el('modal').showModal());
@@ -313,6 +381,7 @@
       const patch = Object.fromEntries(MAPPING_FIELDS.map((field) => [field, el(field).value]));
       const result = await request(`/api/zones/${zone.value}/config`, { ...patch, ...extra });
       zonesById[zone.value] = { ...zonesById[zone.value], ...patch, geometry: result.geometry };
+      writeStore({ zones: { ...readStore().zones, [zone.value]: patch } });
       loadZone(zone.value);
       return result;
     }
@@ -350,6 +419,15 @@
       saved = data.current ?? {};
       Object.entries(data.zones).forEach(([id, value]) => zone.add(new Option(value.name, id)));
       zone.hidden = Object.keys(data.zones).length < 2;
+      const store = readStore();
+      // The server owns what is actually on air; the store only prefills.
+      if (store.ui && !saved[zone.value]) {
+        selected = store.ui.selected ?? selected;
+        brightness = store.ui.brightness ?? brightness;
+      }
+      el('host').value = data.controller || store.host || '';
+      renderRecentHosts(store.recentHosts);
+      describeController({ ...data.targets, targets: data.targets.hosts, mode: data.targets.mode });
       markSelection();
       loadZone(zone.value);
       updateMeta(`· ${data.targets.mode} ${data.targets.hosts.join(', ')} @ ${data.pacing.refreshHz} Hz`);
