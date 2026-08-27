@@ -7,12 +7,15 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg: #090a0f; --surface: #12151e; --raised: #1a1e2b; --line: #2a3045; --text: #f0f3fe; --muted: #828ba8;
-      --accent: #7c3aed; --accent-hover: #6d28d9;
+      --bg: #292929; --surface: #2f2f2f; --raised: #383838; --line: #454545;
+      --text: #f6f6f3; --muted: #9c9c97;
+      --accent: #0bda51; --accent-hover: #0ac249; --on-accent: #292929;
+      --danger: #ef7b6e;
       --shadow: 0 2px 0 #0006, 0 8px 18px #0007;
       font-family: Inter, system-ui, sans-serif;
     }
     * { box-sizing: border-box; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); }
     svg { width: 18px; height: 18px; flex: none; }
 
@@ -21,7 +24,8 @@
       position: sticky; top: 0; z-index: 5; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px;
       padding: 12px clamp(14px, 3vw, 28px); background: var(--surface); border-bottom: 1px solid var(--line);
     }
-    nav .title { font-weight: 700; }
+    nav .title { font-weight: 700; display: flex; align-items: center; gap: 9px; }
+    nav .title::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: var(--accent); }
     nav .spacer { flex: 1; }
     nav .meta { font-size: .76rem; color: var(--muted); text-align: right; line-height: 1.35; }
     nav select {
@@ -33,7 +37,7 @@
       background: var(--raised); color: var(--text); border: 1px solid var(--line);
       border-radius: 8px; cursor: pointer; box-shadow: var(--shadow);
     }
-    .icon-button:hover { background: #24293c; border-color: var(--accent); }
+    .icon-button:hover { background: var(--raised); border-color: var(--accent); }
     .icon-button:active, .panel button:active { transform: translateY(1px); box-shadow: 0 1px 0 #0006; }
 
     /* ---- panel ---- */
@@ -54,11 +58,17 @@
     .panel .foot svg { width: 22px; height: 22px; }
     .swatch { grid-column: span 2; display: grid; grid-template-columns: clamp(36px, 3.6vw, 52px) 1fr; gap: clamp(10px, 1vw, 16px); align-items: center; }
     /* A plain square of the actual colour — the only colour on the page. */
+    .swatch .chip-wrap { position: relative; display: grid; }
     .swatch .chip { width: 100%; aspect-ratio: 1; border-radius: 4px; border: 1px solid #0008; box-shadow: inset 0 0 0 1px #ffffff1a; }
     .swatch .label { display: grid; gap: 3px; }
     .swatch .name { font-weight: 600; font-size: clamp(.9rem, 1vw, 1.05rem); }
     .swatch .rgb { font-size: .72rem; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .swatch .index { float: right; color: var(--muted); font-size: .72rem; font-weight: 500; }
+    /* Sits on the colour itself; the ink colour is picked per preset so it
+       stays readable on white and on violet alike. */
+    .swatch .index {
+      position: absolute; inset: 0; display: grid; place-items: center;
+      font-size: .8rem; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+    }
     .panel button[aria-pressed="true"] { border-color: var(--accent); box-shadow: var(--shadow), inset 0 0 0 1px var(--accent); }
 
     /* ---- settings modal ---- */
@@ -81,7 +91,7 @@
     .host-row { display: flex; gap: 10px; align-items: end; margin-top: 10px; }
     .host-row label { flex: 1; }
     .host-row button {
-      background: var(--accent); color: #ffffff; border: 1px solid var(--accent); border-radius: 8px;
+      background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent); border-radius: 8px;
       padding: 0 22px; min-height: 40px; font: inherit; font-weight: 700; cursor: pointer; box-shadow: var(--shadow);
       transition: background 0.15s ease, border-color 0.15s ease;
     }
@@ -93,7 +103,7 @@
       border-radius: 8px; padding: 11px 12px; font: inherit; font-weight: 600; cursor: pointer; box-shadow: var(--shadow);
       transition: background 0.15s ease, border-color 0.15s ease;
     }
-    .row button:hover { background: #24293c; border-color: var(--accent); }
+    .row button:hover { background: #414141; border-color: var(--accent); }
     .hint { font-size: .76rem; color: var(--muted); margin: 0; }
 
     /* ---- toasts ---- */
@@ -103,8 +113,8 @@
       border-radius: 8px; padding: 12px 14px; font-size: .85rem; line-height: 1.4;
       box-shadow: 0 12px 30px #0009; animation: rise .18s ease-out;
     }
-    .toast.error { border-left-color: #e06c6c; }
-    .toast.success { border-left-color: #6ce09a; }
+    .toast.error { border-left-color: var(--danger); }
+    .toast.success { border-left-color: var(--accent); }
     @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 
     /* Three colour tiles per row at every width, as on the panel drawing. */
@@ -120,11 +130,12 @@
       .panel { gap: 8px; }
       .panel button { padding: 10px; min-height: 0; }
       .swatch { grid-template-columns: 1fr; justify-items: start; gap: 8px; }
+      .swatch .chip-wrap { width: 100%; max-width: 52px; }
       .swatch .chip { width: 100%; max-width: 52px; }
       .swatch .label { width: 100%; }
       .swatch .name { font-size: .78rem; }
       .swatch .rgb { font-size: .62rem; }
-      .swatch .index { font-size: .62rem; }
+      .swatch .index { font-size: .72rem; }
       .panel .wide { min-height: 54px; letter-spacing: .1em; }
     }
   </style>
@@ -261,15 +272,21 @@
       setTimeout(() => node.remove(), kind === 'error' ? 6000 : 4000);
     }
 
+    /** Foundation black on a light swatch, offwhite on a dark one. */
+    const readableOn = ({ r, g, b }) => (0.2126 * r + 0.7152 * g + 0.0722 * b > 140 ? '#292929' : '#f6f6f3');
+
     // Colour tiles sit between the On/Off header and the −/+ footer.
     PRESETS.forEach((preset, index) => {
       const button = document.createElement('button');
       button.className = 'swatch';
       button.type = 'button';
       button.setAttribute('aria-pressed', 'false');
-      button.innerHTML = `<span class="chip" style="background: rgb(${preset.r},${preset.g},${preset.b})"></span>
+      button.innerHTML = `<span class="chip-wrap">
+          <span class="chip" style="background: rgb(${preset.r},${preset.g},${preset.b})"></span>
+          <span class="index" style="color: ${readableOn(preset)}">${index + 1}</span>
+        </span>
         <span class="label">
-          <span class="name">${preset.name}<span class="index">${index + 1}</span></span>
+          <span class="name">${preset.name}</span>
           <span class="rgb">${preset.r}, ${preset.g}, ${preset.b}</span>
         </span>`;
       button.addEventListener('click', () => { selected = index; markSelection(); apply(); });
