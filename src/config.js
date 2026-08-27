@@ -16,6 +16,12 @@ function readLocalFile() {
   }
 }
 
+function writeLocalFile(file) {
+  const temporary = `${LOCAL_FILE}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(file, null, 2)}\n`);
+  renameSync(temporary, LOCAL_FILE);
+}
+
 /** Directed broadcast address for whichever local interface can reach `host`. */
 function broadcastFor(host) {
   if (!host) return "";
@@ -76,6 +82,38 @@ export function controllerTargets() {
 }
 
 export const targetMode = TARGET_MODE;
+
+/**
+ * Point the bridge at a different controller and remember it. The stream asks
+ * for its targets on every refresh, so the change takes effect on the next
+ * frame without a restart.
+ */
+export function setControllerHost(host, broadcast) {
+  const value = String(host ?? "").trim();
+  const octets = value.split(".");
+  if (octets.length !== 4 || octets.some((octet) => !/^\d{1,3}$/.test(octet) || Number(octet) > 255)) {
+    throw new Error(`"${value}" is not a valid IPv4 address.`);
+  }
+  const explicitBroadcast = String(broadcast ?? "").trim();
+  const derived = broadcastFor(value);
+  controller.host = value;
+  controller.broadcast = explicitBroadcast || derived;
+
+  const file = readLocalFile();
+  file.host = value;
+  if (explicitBroadcast) file.broadcast = explicitBroadcast;
+  else delete file.broadcast;
+  writeLocalFile(file);
+
+  return {
+    host: controller.host,
+    broadcast: controller.broadcast,
+    targets: controllerTargets(),
+    // No matching local interface means nothing on this machine can route to
+    // it — worth saying out loud rather than silently streaming into a void.
+    reachable: Boolean(derived),
+  };
+}
 
 // One Art-Net universe carries 512 DMX channels, and the ZQ817SA accepts up to
 // six universes per output port (manual section 4.10.3), so a single port tops
