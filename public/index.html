@@ -32,14 +32,8 @@
       background: var(--raised); color: var(--text); border: 1px solid var(--line);
       border-radius: 8px; cursor: pointer; box-shadow: var(--shadow);
     }
-    #apply {
-      display: flex; align-items: center; gap: 8px;
-      background: var(--text); color: var(--bg); border: 1px solid var(--text);
-      border-radius: 8px; padding: 10px 18px; font: inherit; font-weight: 700; cursor: pointer;
-      box-shadow: var(--shadow);
-    }
     .icon-button:hover { background: #262b36; }
-    .icon-button:active, #apply:active, .panel button:active { transform: translateY(1px); box-shadow: 0 1px 0 #0006; }
+    .icon-button:active, .panel button:active { transform: translateY(1px); box-shadow: 0 1px 0 #0006; }
 
     /* ---- panel ---- */
     main { max-width: 1240px; margin: 0 auto; padding: clamp(18px, 3vw, 32px) clamp(14px, 3vw, 28px) 80px; }
@@ -102,19 +96,25 @@
     .toast.success { border-left-color: #6ce09a; }
     @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 
-    /* Two colour tiles per row once three would be cramped, then one. */
-    @media (max-width: 880px) {
-      .panel { grid-template-columns: repeat(4, 1fr); }
-      .panel .wide { grid-column: span 2; }
-    }
+    /* Three colour tiles per row at every width, as on the panel drawing. */
     @media (max-width: 560px) {
-      .panel { grid-template-columns: repeat(2, 1fr); }
-      .panel .wide { grid-column: span 1; }
-      .swatch { grid-column: span 2; }
       nav .meta { order: 5; width: 100%; text-align: left; }
       nav .title { font-size: .95rem; }
-      #apply { padding: 10px 14px; }
       #toasts { left: 12px; right: 12px; bottom: 12px; max-width: none; }
+    }
+    /* Below this the chip and label no longer fit side by side in a third of
+       the screen, so the tile stacks instead of dropping to fewer per row. */
+    @media (max-width: 480px) {
+      main { padding: 16px 12px 72px; }
+      .panel { gap: 8px; }
+      .panel button { padding: 10px; min-height: 0; }
+      .swatch { grid-template-columns: 1fr; justify-items: start; gap: 8px; }
+      .swatch .chip { width: 100%; max-width: 52px; }
+      .swatch .label { width: 100%; }
+      .swatch .name { font-size: .78rem; }
+      .swatch .rgb { font-size: .62rem; }
+      .swatch .index { font-size: .62rem; }
+      .panel .wide { min-height: 54px; letter-spacing: .1em; }
     }
   </style>
 </head>
@@ -131,9 +131,6 @@
       <circle cx="12" cy="12" r="3"/>
       <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 4.2a2 2 0 1 1 4 0A1.7 1.7 0 0 0 16.9 5.4l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 11a2 2 0 1 1 0 4 1.7 1.7 0 0 0-1.6 1z"/>
     </symbol>
-    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M20 6L9 17l-5-5"/>
-    </symbol>
     <symbol id="i-minus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></symbol>
@@ -145,7 +142,6 @@
     <span class="spacer"></span>
     <span class="meta" id="meta">Loading…</span>
     <button class="icon-button" id="settings" aria-label="Mapping and diagnostics"><svg><use href="#i-settings"/></svg></button>
-    <button id="apply"><svg><use href="#i-check"/></svg>Apply</button>
   </nav>
 
   <main>
@@ -268,7 +264,6 @@
       } catch (error) { toast(error.message, 'error'); }
     }
 
-    el('apply').addEventListener('click', apply);
     el('on').addEventListener('click', () => { if (brightness === 0) brightness = 80; apply(); });
     el('off').addEventListener('click', async () => {
       try {
